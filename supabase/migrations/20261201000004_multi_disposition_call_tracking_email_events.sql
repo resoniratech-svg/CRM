@@ -2,9 +2,9 @@
 -- Resonira CRM: Multi-Select Dispositions, Automatic Call Tracking,
 -- Customer List Memberships, Atomic Save RPC & Email Events Queue
 -- Fixed Email Routing:
---   FROM: tulasitakur05@gmail.com
---   TO:   resoniratech@gmail.com
---   CC:   tulasitakur05@gmail.com
+--   FROM: resoniratech@gmail.com
+--   TO:   tulasitakur05@gmail.com
+--   CC:   resoniratech@gmail.com
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
@@ -128,9 +128,9 @@ CREATE TABLE IF NOT EXISTS public.email_events (
     agent_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     scheduled_for TIMESTAMPTZ NOT NULL DEFAULT now(),
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'retry', 'sent', 'failed', 'cancelled')),
-    sender_email TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (sender_email = 'tulasitakur05@gmail.com'),
-    primary_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (primary_recipient = 'resoniratech@gmail.com'),
-    cc_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (cc_recipient = 'tulasitakur05@gmail.com'),
+    sender_email TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (sender_email = 'resoniratech@gmail.com'),
+    primary_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (primary_recipient = 'tulasitakur05@gmail.com'),
+    cc_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (cc_recipient = 'resoniratech@gmail.com'),
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     attempt_count INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
@@ -140,6 +140,89 @@ CREATE TABLE IF NOT EXISTS public.email_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Ensure pre-existing callback_reminders constraints & RLS use updated FROM/TO/CC
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'public.callback_reminders'::regclass
+          AND contype = 'c'
+          AND (
+              pg_get_constraintdef(oid) ILIKE '%sender_email%'
+              OR pg_get_constraintdef(oid) ILIKE '%primary_recipient%'
+              OR pg_get_constraintdef(oid) ILIKE '%cc_recipient%'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE public.callback_reminders DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+
+    ALTER TABLE public.callback_reminders
+        ALTER COLUMN sender_email SET DEFAULT 'resoniratech@gmail.com',
+        ALTER COLUMN primary_recipient SET DEFAULT 'tulasitakur05@gmail.com',
+        ALTER COLUMN cc_recipient SET DEFAULT 'resoniratech@gmail.com';
+
+    UPDATE public.callback_reminders
+    SET
+        sender_email = 'resoniratech@gmail.com',
+        primary_recipient = 'tulasitakur05@gmail.com',
+        cc_recipient = 'resoniratech@gmail.com'
+    WHERE sender_email != 'resoniratech@gmail.com'
+       OR primary_recipient != 'tulasitakur05@gmail.com'
+       OR cc_recipient != 'resoniratech@gmail.com';
+
+    ALTER TABLE public.callback_reminders
+        ADD CONSTRAINT callback_reminders_sender_check CHECK (sender_email = 'resoniratech@gmail.com'),
+        ADD CONSTRAINT callback_reminders_to_check CHECK (primary_recipient = 'tulasitakur05@gmail.com'),
+        ADD CONSTRAINT callback_reminders_cc_check CHECK (cc_recipient = 'resoniratech@gmail.com');
+
+    FOR r IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'public.email_events'::regclass
+          AND contype = 'c'
+          AND (
+              pg_get_constraintdef(oid) ILIKE '%sender_email%'
+              OR pg_get_constraintdef(oid) ILIKE '%primary_recipient%'
+              OR pg_get_constraintdef(oid) ILIKE '%cc_recipient%'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE public.email_events DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+
+    ALTER TABLE public.email_events
+        ALTER COLUMN sender_email SET DEFAULT 'resoniratech@gmail.com',
+        ALTER COLUMN primary_recipient SET DEFAULT 'tulasitakur05@gmail.com',
+        ALTER COLUMN cc_recipient SET DEFAULT 'resoniratech@gmail.com';
+
+    UPDATE public.email_events
+    SET
+        sender_email = 'resoniratech@gmail.com',
+        primary_recipient = 'tulasitakur05@gmail.com',
+        cc_recipient = 'resoniratech@gmail.com'
+    WHERE sender_email != 'resoniratech@gmail.com'
+       OR primary_recipient != 'tulasitakur05@gmail.com'
+       OR cc_recipient != 'resoniratech@gmail.com';
+
+    ALTER TABLE public.email_events
+        ADD CONSTRAINT email_events_sender_check CHECK (sender_email = 'resoniratech@gmail.com'),
+        ADD CONSTRAINT email_events_to_check CHECK (primary_recipient = 'tulasitakur05@gmail.com'),
+        ADD CONSTRAINT email_events_cc_check CHECK (cc_recipient = 'resoniratech@gmail.com');
+END $$;
+
+DROP POLICY IF EXISTS "callback_reminders_insert" ON public.callback_reminders;
+CREATE POLICY "callback_reminders_insert"
+    ON public.callback_reminders FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        agent_id = auth.uid()
+        AND sender_email = 'resoniratech@gmail.com'
+        AND primary_recipient = 'tulasitakur05@gmail.com'
+        AND cc_recipient = 'resoniratech@gmail.com'
+    );
 
 CREATE INDEX IF NOT EXISTS idx_email_events_due
     ON public.email_events (scheduled_for ASC)
@@ -510,9 +593,9 @@ BEGIN
             v_disp_summary,
             'scheduled',
             'pending',
-            'tulasitakur05@gmail.com',
             'resoniratech@gmail.com',
-            'tulasitakur05@gmail.com'
+            'tulasitakur05@gmail.com',
+            'resoniratech@gmail.com'
         )
         RETURNING id INTO v_reminder_id;
 
@@ -537,9 +620,9 @@ BEGIN
             v_agent_id,
             v_reminder_at,
             'pending',
-            'tulasitakur05@gmail.com',
             'resoniratech@gmail.com',
             'tulasitakur05@gmail.com',
+            'resoniratech@gmail.com',
             jsonb_build_object(
                 'customer_name', COALESCE(v_customer.name, 'Customer'),
                 'phone_number', COALESCE(NULLIF(v_customer.contact_no, ''), v_customer.primary_phone, ''),
@@ -592,9 +675,9 @@ BEGIN
         v_agent_id,
         now(),
         'pending',
-        'tulasitakur05@gmail.com',
         'resoniratech@gmail.com',
         'tulasitakur05@gmail.com',
+        'resoniratech@gmail.com',
         v_summary_payload
     )
     RETURNING id INTO v_summary_event_id;
@@ -709,9 +792,9 @@ BEGIN
             v_old.previous_disposition,
             'scheduled',
             'pending',
-            'tulasitakur05@gmail.com',
             'resoniratech@gmail.com',
-            'tulasitakur05@gmail.com'
+            'tulasitakur05@gmail.com',
+            'resoniratech@gmail.com'
         )
         RETURNING id INTO v_new_reminder_id;
 
@@ -736,9 +819,9 @@ BEGIN
             v_old.agent_id,
             v_new_reminder_at,
             'pending',
-            'tulasitakur05@gmail.com',
             'resoniratech@gmail.com',
             'tulasitakur05@gmail.com',
+            'resoniratech@gmail.com',
             jsonb_build_object(
                 'customer_name', COALESCE(v_cust.name, 'Customer'),
                 'phone_number', COALESCE(NULLIF(v_cust.contact_no, ''), v_cust.primary_phone, ''),

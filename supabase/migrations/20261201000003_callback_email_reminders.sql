@@ -1,9 +1,9 @@
 -- ==============================================================================
 -- Resonira CRM: Automatic Callback Email Reminders & Delivery Logs
 -- Fixed Email Routing:
---   FROM: tulasitakur05@gmail.com
---   TO:   resoniratech@gmail.com
---   CC:   tulasitakur05@gmail.com
+--   FROM: resoniratech@gmail.com
+--   TO:   tulasitakur05@gmail.com
+--   CC:   resoniratech@gmail.com
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.callback_reminders (
@@ -17,9 +17,9 @@ CREATE TABLE IF NOT EXISTS public.callback_reminders (
     previous_disposition TEXT,
     status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'completed', 'cancelled')),
     email_status TEXT NOT NULL DEFAULT 'pending' CHECK (email_status IN ('pending', 'processing', 'retry', 'sent', 'failed', 'cancelled')),
-    sender_email TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (sender_email = 'tulasitakur05@gmail.com'),
-    primary_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (primary_recipient = 'resoniratech@gmail.com'),
-    cc_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (cc_recipient = 'tulasitakur05@gmail.com'),
+    sender_email TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (sender_email = 'resoniratech@gmail.com'),
+    primary_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com' CHECK (primary_recipient = 'tulasitakur05@gmail.com'),
+    cc_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com' CHECK (cc_recipient = 'resoniratech@gmail.com'),
     attempt_count INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
     last_error TEXT,
@@ -39,9 +39,9 @@ CREATE TABLE IF NOT EXISTS public.callback_email_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     reminder_id UUID NOT NULL REFERENCES public.callback_reminders(id) ON DELETE CASCADE,
     customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
-    sender_email TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com',
-    primary_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com',
-    cc_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com',
+    sender_email TEXT NOT NULL DEFAULT 'resoniratech@gmail.com',
+    primary_recipient TEXT NOT NULL DEFAULT 'tulasitakur05@gmail.com',
+    cc_recipient TEXT NOT NULL DEFAULT 'resoniratech@gmail.com',
     customer_name TEXT NOT NULL,
     callback_at TIMESTAMPTZ NOT NULL,
     scheduled_email_at TIMESTAMPTZ NOT NULL,
@@ -142,9 +142,9 @@ CREATE POLICY "callback_reminders_insert"
     TO authenticated
     WITH CHECK (
         agent_id = auth.uid()
-        AND sender_email = 'tulasitakur05@gmail.com'
-        AND primary_recipient = 'resoniratech@gmail.com'
-        AND cc_recipient = 'tulasitakur05@gmail.com'
+        AND sender_email = 'resoniratech@gmail.com'
+        AND primary_recipient = 'tulasitakur05@gmail.com'
+        AND cc_recipient = 'resoniratech@gmail.com'
     );
 
 CREATE POLICY "callback_reminders_update"

@@ -906,7 +906,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               </Text>
             </View>
             <Text style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 16 }}>
-              • Call Summary Email will be sent on save from tulasitakur05@gmail.com to resoniratech@gmail.com (CC: tulasitakur05@gmail.com).
+              • Call Summary Email will be sent on save from resoniratech@gmail.com to tulasitakur05@gmail.com (CC: resoniratech@gmail.com).
             </Text>
             {isCallBackLaterSelected && (
               <Text style={{ fontSize: 11, color: '#fbbf24', lineHeight: 16 }}>

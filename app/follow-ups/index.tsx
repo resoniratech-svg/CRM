@@ -374,9 +374,9 @@ export default function FollowUpsScreen({ onCallRequest, onSelectCustomer }: Pro
                     </View>
 
                     <Text style={{ fontSize: 11, color: '#94a3b8' }}>
-                      From: {reminder?.sender_email || 'tulasitakur05@gmail.com'} → To:{' '}
-                      {reminder?.primary_recipient || 'resoniratech@gmail.com'} · CC:{' '}
-                      {reminder?.cc_recipient || 'tulasitakur05@gmail.com'}
+                      From: {reminder?.sender_email || 'resoniratech@gmail.com'} → To:{' '}
+                      {reminder?.primary_recipient || 'tulasitakur05@gmail.com'} · CC:{' '}
+                      {reminder?.cc_recipient || 'resoniratech@gmail.com'}
                     </Text>
 
                     {reminder?.sent_at && (

@@ -1,6 +1,6 @@
 // ==============================================================================
 // Netlify Function: send-callback-reminders
-// Handles BOTH separate email events via Gmail API OAuth 2.0 (tulasitakur05@gmail.com):
+// Handles BOTH separate email events via Gmail SMTP (App Password) or Gmail API OAuth 2.0:
 //   1. Immediate Call Summary Email (`call_summary`):
 //      Subject: Resonira CRM – Call Update: <Customer> – <Dispositions>
 //   2. Scheduled 10-Min Callback Reminder (`callback_reminder`):
@@ -10,12 +10,13 @@
 // and also accepts authenticated immediate POST triggers from signed-in CRM users.
 //
 // FIXED EMAIL ROUTING (never overridden with customer/agent emails):
-//   FROM: tulasitakur05@gmail.com
-//   TO:   resoniratech@gmail.com
-//   CC:   tulasitakur05@gmail.com
+//   FROM: resoniratech@gmail.com
+//   TO:   tulasitakur05@gmail.com
+//   CC:   resoniratech@gmail.com
 // ==============================================================================
 
 import type { Config } from '@netlify/functions';
+import nodemailer from 'nodemailer';
 
 declare const Netlify: {
   env: {
@@ -23,9 +24,9 @@ declare const Netlify: {
   };
 };
 
-export const FIXED_SENDER_EMAIL = 'tulasitakur05@gmail.com';
-export const FIXED_PRIMARY_TO = 'resoniratech@gmail.com';
-export const FIXED_CC_EMAIL = 'tulasitakur05@gmail.com';
+export const FIXED_SENDER_EMAIL = 'resoniratech@gmail.com';
+export const FIXED_PRIMARY_TO = 'tulasitakur05@gmail.com';
+export const FIXED_CC_EMAIL = 'resoniratech@gmail.com';
 
 function getEnv(key: string): string {
   return (typeof Netlify !== 'undefined' ? Netlify.env.get(key) : undefined) || process.env[key] || '';
@@ -117,7 +118,7 @@ export function buildCallSummaryMime(params: {
   dispositions: string[];
   notes: string;
   callbackAtIso?: string | null;
-}): { subject: string; rawMime: string; textBody: string } {
+}): { subject: string; rawMime: string; textBody: string; htmlBody: string } {
   const dispList = params.dispositions.length > 0 ? params.dispositions : ['Connected'];
   const subject = `Resonira CRM – Call Update: ${params.customerName} – ${dispList.join(' / ')}`;
   const { dateStr: callDateStr, timeStr: callTimeStr } = formatDateTimeIst(params.callAtIso);
@@ -227,7 +228,7 @@ export function buildCallSummaryMime(params: {
 </body>
 </html>`;
 
-  return { subject, rawMime: wrapMultipartMime(subject, textBody, htmlBody), textBody };
+  return { subject, rawMime: wrapMultipartMime(subject, textBody, htmlBody), textBody, htmlBody };
 }
 
 export function buildCallbackReminderMime(params: {
@@ -240,7 +241,7 @@ export function buildCallbackReminderMime(params: {
   callbackAtIso: string;
   previousDisposition: string;
   callbackNotes: string;
-}): { subject: string; rawMime: string; textBody: string } {
+}): { subject: string; rawMime: string; textBody: string; htmlBody: string } {
   const { dateStr, timeStr } = formatDateTimeIst(params.callbackAtIso);
   const subject = `URGENT: Callback with ${params.customerName} in 10 Minutes`;
   const cleanSite = params.siteUrl.replace(/\/+$/, '');
@@ -311,7 +312,32 @@ export function buildCallbackReminderMime(params: {
 </body>
 </html>`;
 
-  return { subject, rawMime: wrapMultipartMime(subject, textBody, htmlBody), textBody };
+  return { subject, rawMime: wrapMultipartMime(subject, textBody, htmlBody), textBody, htmlBody };
+}
+
+async function sendViaGmailSmtp(
+  appPassword: string,
+  built: { subject: string; textBody: string; htmlBody: string }
+): Promise<{ id: string }> {
+  const cleanPass = appPassword.replace(/\s+/g, '');
+  const transporter = nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    auth: {
+      user: FIXED_SENDER_EMAIL,
+      pass: cleanPass,
+    },
+  });
+  const info = await transporter.sendMail({
+    from: `Resonira CRM <${FIXED_SENDER_EMAIL}>`,
+    to: FIXED_PRIMARY_TO,
+    cc: FIXED_CC_EMAIL,
+    subject: built.subject,
+    text: built.textBody,
+    html: built.htmlBody,
+  });
+  return { id: String(info?.messageId || '') };
 }
 
 async function getGmailAccessToken(): Promise<string> {
@@ -480,12 +506,16 @@ export default async function handler(req: Request): Promise<Response> {
     return Response.json({ ok: true, processed: 0, sent: 0 });
   }
 
+  const smtpAppPassword = (getEnv('GMAIL_APP_PASSWORD') || getEnv('SMTP_PASS')).replace(/\s+/g, '');
   let gmailAccessToken: string | null = null;
-  let oauthError: string | null = null;
-  try {
-    gmailAccessToken = await getGmailAccessToken();
-  } catch (err: any) {
-    oauthError = err?.message || 'Gmail OAuth failed';
+  let authError: string | null = null;
+
+  if (!smtpAppPassword) {
+    try {
+      gmailAccessToken = await getGmailAccessToken();
+    } catch (err: any) {
+      authError = err?.message || 'Missing GMAIL_APP_PASSWORD or Gmail OAuth2 server credentials';
+    }
   }
 
   let sentCount = 0;
@@ -581,11 +611,11 @@ export default async function handler(req: Request): Promise<Response> {
       }
     };
 
-    if (!gmailAccessToken || oauthError) {
+    if ((!smtpAppPassword && !gmailAccessToken) || authError) {
       const retryable = Number(row.attempt_count || 1) < Number(row.max_attempts || 3);
       const nextStatus = retryable ? 'retry' : 'failed';
-      await persistOutcome(nextStatus, { errorMsg: oauthError || 'Gmail OAuth failed' });
-      results.push({ id: row.id, eventType, status: nextStatus, error: oauthError || undefined });
+      await persistOutcome(nextStatus, { errorMsg: authError || 'Email transport not configured' });
+      results.push({ id: row.id, eventType, status: nextStatus, error: authError || undefined });
       continue;
     }
 
@@ -619,7 +649,9 @@ export default async function handler(req: Request): Promise<Response> {
               callbackNotes: payload.notes ?? row.notes ?? '',
             });
 
-      const sent = await sendViaGmailApi(gmailAccessToken, built.rawMime);
+      const sent = smtpAppPassword
+        ? await sendViaGmailSmtp(smtpAppPassword, built)
+        : await sendViaGmailApi(gmailAccessToken!, built.rawMime);
       sentCount += 1;
 
       await persistOutcome('sent', { gmailMessageId: sent.id });
