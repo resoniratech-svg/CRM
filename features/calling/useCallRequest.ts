@@ -1,6 +1,6 @@
 // ==============================================================================
-// Resonira CRM: Hardened Realtime + Polling Call Request System (Web/PWA)
-// Desktop triggers call_request -> Supabase Realtime + Polling + Web Push -> Phone
+// Resonira CRM: Hardened Realtime + Polling + Native Android Call State Engine
+// Desktop triggers call_request -> Supabase Realtime + Polling + Push -> Phone
 // ==============================================================================
 
 import { useEffect, useState, useCallback, useRef } from 'react';
@@ -15,7 +15,23 @@ import {
   debugCallingError,
 } from '@/lib/calling/telephony';
 import { ringtone } from '@/lib/calling/ringtone';
-import { showBrowserCallNotification } from '@/lib/calling/alerts';
+import {
+  showBrowserCallNotification,
+  showNativeFallbackCallNotification,
+} from '@/lib/calling/alerts';
+import {
+  appendDialLog,
+  attemptNativeAutoDial,
+  canDialWithinRateLimit,
+  getAutoDialEnabled,
+  getSelectedSimSlot,
+  hasNativeDirectCall,
+  isValidCallablePhone,
+  markDialAttemptTimestamp,
+  startNativeCallStateListener,
+  stopNativeCallStateListener,
+  subscribeDirectCallState,
+} from '@/lib/calling/nativeDialer';
 
 export type RealtimeConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
@@ -24,8 +40,6 @@ const TERMINAL_STATUSES: CallRequestStatus[] = [
   'missed',
   'expired',
   'cancelled',
-  'completed',
-  'failed',
 ];
 
 function isExpiredRequest(req: Pick<CallRequest, 'expires_at' | 'triggered_at'>): boolean {
@@ -35,9 +49,6 @@ function isExpiredRequest(req: Pick<CallRequest, 'expires_at' | 'triggered_at'>)
   return Date.now() > exp;
 }
 
-/**
- * Authenticated Supabase DB helpers (user JWT only, never service-role in client).
- */
 async function insertCallRequestDb(payload: Record<string, any>): Promise<CallRequest> {
   debugCallingLog('DB.insertCallRequest', 'Inserting via authenticated supabase client:', payload);
   const res = await supabase.from('call_requests').insert(payload).select().single();
@@ -288,8 +299,9 @@ export function useCallRequestStatus(callRequestId: string | null) {
     async (nextStatus: CallRequestStatus, extra: Record<string, any> = {}) => {
       if (!callRequestId) return;
       const patch: Record<string, any> = { status: nextStatus, ...extra };
-      if (nextStatus === 'ended' || nextStatus === 'completed') {
-        patch.completed_at = patch.completed_at || new Date().toISOString();
+      if (nextStatus === 'ended') {
+        patch.ended_at = patch.ended_at || new Date().toISOString();
+        patch.completed_at = patch.completed_at || patch.ended_at;
       }
       setStatus(nextStatus);
       const updated = await updateCallRequestDb(callRequestId, patch);
@@ -301,7 +313,7 @@ export function useCallRequestStatus(callRequestId: string | null) {
   return { status, callRequest, channelState, markStatus };
 }
 
-// ─── Mobile Companion: Listen + Poll + Reconnect + Sync Dialer ────────────────
+// ─── Mobile Companion: Native Auto-Dial + Call State + Web Fallback ───────────
 
 export interface IncomingCallRequest {
   id: string;
@@ -318,17 +330,25 @@ export interface IncomingCallRequest {
 export interface UseDialerListenerOptions {
   agentId: string | null;
   deviceId?: string | null;
+  isActiveDevice?: boolean;
   isActive: boolean;
   authKey?: string | null;
+  autoDialEnabled?: boolean;
+  simSlot?: number | null;
   onTestRequestHandled?: (req: CallRequest) => void;
+  onDialLogged?: () => void;
 }
 
 export function useDialerListener({
   agentId,
   deviceId,
+  isActiveDevice = true,
   isActive,
   authKey,
+  autoDialEnabled = getAutoDialEnabled(),
+  simSlot = getSelectedSimSlot(),
   onTestRequestHandled,
+  onDialLogged,
 }: UseDialerListenerOptions) {
   const [incomingCall, setIncomingCall] = useState<IncomingCallRequest | null>(null);
   const [isDialing, setIsDialing] = useState(false);
@@ -338,25 +358,127 @@ export function useDialerListener({
   const handledIdsRef = useRef<Set<string>>(new Set());
   const onTestHandledRef = useRef(onTestRequestHandled);
   onTestHandledRef.current = onTestRequestHandled;
+  const onDialLoggedRef = useRef(onDialLogged);
+  onDialLoggedRef.current = onDialLogged;
+
+  // Tracks active native phone call to emit connected/ended/duration_seconds
+  const activeNativeCallRef = useRef<{
+    id: string;
+    startedAtMs: number;
+    sawOffhook: boolean;
+    connectedAtMs: number | null;
+  } | null>(null);
+
+  // Listen to native Android TelephonyManager / TelephonyCallback states
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !isActive || !hasNativeDirectCall()) return;
+
+    startNativeCallStateListener();
+    const unsub = subscribeDirectCallState(async (evt) => {
+      const tracked = activeNativeCallRef.current;
+      if (!tracked) return;
+
+      const nowIso = new Date().toISOString();
+      if (evt.state === 'OFFHOOK' && !tracked.sawOffhook) {
+        tracked.sawOffhook = true;
+        tracked.connectedAtMs = Date.now();
+        await updateCallRequestDb(tracked.id, {
+          status: 'connected',
+          connected_at: nowIso,
+        });
+      } else if (evt.state === 'IDLE' && (tracked.sawOffhook || Date.now() - tracked.startedAtMs > 2500)) {
+        const durationSeconds = tracked.connectedAtMs
+          ? Math.max(1, Math.round((Date.now() - tracked.connectedAtMs) / 1000))
+          : 0;
+        const callId = tracked.id;
+        activeNativeCallRef.current = null;
+        await updateCallRequestDb(callId, {
+          status: 'ended',
+          ended_at: nowIso,
+          completed_at: nowIso,
+          duration_seconds: durationSeconds,
+        });
+      }
+    });
+
+    return () => {
+      unsub();
+      stopNativeCallStateListener();
+    };
+  }, [isActive]);
 
   const processIncomingRequest = useCallback(
     async (req: CallRequest, source: 'realtime' | 'poll' | 'push') => {
       if (!req || !req.id) return;
       if (handledIdsRef.current.has(req.id)) return;
-      if (req.status !== 'pending' && req.status !== 'dialing') return;
 
-      // Enforce active device targeting when device_id is present
-      if (req.device_id && deviceId && req.device_id !== deviceId) {
-        debugCallingLog(
-          'useDialerListener',
-          `Ignoring ${source} request ${req.id} addressed to device=${req.device_id} (this device=${deviceId})`
-        );
+      // 1. Validate status = 'pending'
+      if (req.status !== 'pending') return;
+
+      // 2. Validate agent_id matches logged-in agent
+      if (!agentId || req.agent_id !== agentId) {
+        debugCallingWarn('useDialerListener', `Rejected request ${req.id}: agent mismatch`);
         return;
       }
 
-      if (isExpiredRequest(req)) {
-        debugCallingLog('useDialerListener', `Skipping expired request ${req.id}`);
+      // 3. Validate device targeting (device_id equals this device, or null & active)
+      if (req.device_id) {
+        if (!deviceId || req.device_id !== deviceId) {
+          debugCallingLog(
+            'useDialerListener',
+            `Ignoring request ${req.id} for device=${req.device_id} (this=${deviceId})`
+          );
+          return;
+        }
+      } else if (!isActiveDevice) {
+        return;
+      }
+
+      // Handle Connection Test request silently without dialing
+      if (req.is_test || req.phone_number === '+910000000000') {
         handledIdsRef.current.add(req.id);
+        setLastEventAt(new Date().toISOString());
+        const nowIso = new Date().toISOString();
+        const updated = await updateCallRequestDb(req.id, {
+          ringing_at: nowIso,
+          accepted_at: nowIso,
+          connected_at: nowIso,
+          ended_at: nowIso,
+          duration_seconds: 0,
+          status: 'ended',
+        });
+        onTestHandledRef.current?.(updated || { ...req, status: 'ended' });
+        return;
+      }
+
+      // 4. Validate not expired
+      if (isExpiredRequest(req)) {
+        handledIdsRef.current.add(req.id);
+        debugCallingWarn('useDialerListener', `Request ${req.id} expired`);
+        await updateCallRequestDb(req.id, {
+          status: 'expired',
+          failure_reason: 'Request expired before delivery',
+        });
+        return;
+      }
+
+      // 5. Validate E.164 / Indian mobile phone number
+      if (!isValidCallablePhone(req.phone_number)) {
+        handledIdsRef.current.add(req.id);
+        debugCallingWarn('useDialerListener', `Cancelled invalid phone number: ${req.phone_number}`);
+        await updateCallRequestDb(req.id, {
+          status: 'cancelled',
+          failure_reason: 'Invalid phone number format',
+        });
+        await appendDialLog({
+          id: req.id,
+          phoneNumber: req.phone_number,
+          customerName: 'Unknown',
+          outcome: 'rejected',
+          reason: 'Invalid phone number',
+          timestamp: new Date().toISOString(),
+        });
+        onDialLoggedRef.current?.();
         return;
       }
 
@@ -364,26 +486,6 @@ export function useDialerListener({
       setLastEventAt(new Date().toISOString());
       debugCallingLog('useDialerListener', `Processing ${source} request ${req.id}`, req);
 
-      // Handle Connection Test request silently without ringing/dialing
-      if (req.is_test || req.phone_number === '+910000000000') {
-        const nowIso = new Date().toISOString();
-        let updated = await updateCallRequestDb(req.id, {
-          ringing_at: nowIso,
-          accepted_at: nowIso,
-          status: 'connected',
-        });
-        if (!updated) {
-          updated = await updateCallRequestDb(req.id, {
-            dial_started_at: nowIso,
-            completed_at: nowIso,
-            status: 'completed',
-          });
-        }
-        onTestHandledRef.current?.(updated || { ...req, ringing_at: nowIso, accepted_at: nowIso, status: 'connected' });
-        return;
-      }
-
-      // Acknowledge receipt so desktop shows "Phone ringing"
       updateCallRequestDb(req.id, { ringing_at: new Date().toISOString() }).catch(() => {});
 
       let customerName = 'Customer';
@@ -404,11 +506,93 @@ export function useDialerListener({
         }
       }
 
-      ringtone.start();
-      if (source !== 'push') {
+      // Native Android Auto-Dial Path (ZERO taps when enabled)
+      if (Platform.OS === 'android' && hasNativeDirectCall() && autoDialEnabled) {
+        if (!canDialWithinRateLimit(5000)) {
+          debugCallingWarn('useDialerListener', `Rate limit hit for ${req.id} (<5s since last dial)`);
+          await updateCallRequestDb(req.id, {
+            status: 'cancelled',
+            failure_reason: 'Rate limited (max 1 dial per 5s)',
+          });
+          await appendDialLog({
+            id: req.id,
+            phoneNumber: req.phone_number,
+            customerName,
+            outcome: 'rate_limited',
+            reason: 'Max 1 dial per 5 seconds',
+            timestamp: new Date().toISOString(),
+          });
+          onDialLoggedRef.current?.();
+          return;
+        }
+
+        // Atomic conditional claim so native ForegroundService/FCM and JS listener never double-dial
+        const nowIso = new Date().toISOString();
+        const { data: claimedRows, error: claimErr } = await supabase
+          .from('call_requests')
+          .update({
+            status: 'dialing',
+            ringing_at: nowIso,
+            accepted_at: nowIso,
+            dial_started_at: nowIso,
+          })
+          .eq('id', req.id)
+          .eq('status', 'pending')
+          .select();
+
+        if (claimErr || !Array.isArray(claimedRows) || claimedRows.length === 0) {
+          debugCallingLog(
+            'useDialerListener',
+            `Request ${req.id} already claimed by native background service; skipping JS duplicate dial.`
+          );
+          return;
+        }
+
+        const dialRes = await attemptNativeAutoDial(req.phone_number, simSlot);
+        if (dialRes.ok) {
+          activeNativeCallRef.current = {
+            id: req.id,
+            startedAtMs: Date.now(),
+            sawOffhook: false,
+            connectedAtMs: null,
+          };
+          await appendDialLog({
+            id: req.id,
+            phoneNumber: req.phone_number,
+            customerName,
+            outcome: 'auto_dialed',
+            simSlot,
+            timestamp: nowIso,
+          });
+          onDialLoggedRef.current?.();
+          return;
+        }
+
+        // ACTION_CALL blocked or missing CALL_PHONE permission -> restore pending + warn desktop + fallback notification
+        const reasonText = dialRes.needsPermission
+          ? 'Phone needs Call permission'
+          : dialRes.reason || 'Auto-dial blocked by OS';
+        await updateCallRequestDb(req.id, { status: 'pending', failure_reason: reasonText });
+        await appendDialLog({
+          id: req.id,
+          phoneNumber: req.phone_number,
+          customerName,
+          outcome: 'blocked',
+          reason: reasonText,
+          simSlot,
+          timestamp: new Date().toISOString(),
+        });
+        onDialLoggedRef.current?.();
+        showNativeFallbackCallNotification({
+          callRequestId: req.id,
+          customerName,
+          phoneNumber: req.phone_number,
+        }).catch(() => {});
+      } else if (source !== 'push') {
         showBrowserCallNotification(customerName, req.phone_number, businessName);
       }
 
+      ringtone.start();
       setIncomingCall({
         id: req.id,
         customer_id: req.customer_id,
@@ -421,10 +605,9 @@ export function useDialerListener({
         expires_at: req.expires_at,
       });
     },
-    [deviceId]
+    [agentId, deviceId, isActiveDevice, autoDialEnabled, simSlot]
   );
 
-  // Triggered when user opens /companion?call=<id>, ?decline=<id>, or receives SW postMessage
   const handleExternalCallRequestId = useCallback(
     async (callRequestId: string, action?: 'call' | 'decline') => {
       if (!callRequestId || !isConfigured) return;
@@ -434,6 +617,7 @@ export function useDialerListener({
         setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
         await updateCallRequestDb(callRequestId, {
           status: 'cancelled',
+          ended_at: new Date().toISOString(),
           completed_at: new Date().toISOString(),
         });
         return;
@@ -548,7 +732,6 @@ export function useDialerListener({
     subscribeChannel();
     pollPending();
 
-    // 3s polling fallback
     const pollTimer = setInterval(pollPending, 3000);
 
     const handleVisibilityOrFocus = () => {
@@ -582,54 +765,83 @@ export function useDialerListener({
     };
   }, [agentId, deviceId, isActive, authKey, processIncomingRequest]);
 
-  // Synchronous tel: invocation MUST run BEFORE any await
-  const acceptCall = useCallback((callRequestId: string, phoneNumber: string) => {
-    setIsDialing(true);
-    ringtone.stop();
+  // Manual 1-tap CALL handler (Native ACTION_CALL if available, else synchronous tel:)
+  const acceptCall = useCallback(
+    async (callRequestId: string, phoneNumber: string) => {
+      setIsDialing(true);
+      ringtone.stop();
+      const customerName = incomingCall?.customer_name || 'Customer';
+      setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
 
-    triggerDirectTel(phoneNumber);
+      let dialStarted = false;
+      if (Platform.OS === 'android' && hasNativeDirectCall()) {
+        const res = await attemptNativeAutoDial(phoneNumber, simSlot);
+        dialStarted = res.ok;
+        if (res.ok) {
+          activeNativeCallRef.current = {
+            id: callRequestId,
+            startedAtMs: Date.now(),
+            sawOffhook: false,
+            connectedAtMs: null,
+          };
+        }
+      }
 
-    const nowIso = new Date().toISOString();
-    setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
+      if (!dialStarted) {
+        triggerDirectTel(phoneNumber);
+        markDialAttemptTimestamp();
+      }
 
-    if (isConfigured) {
-      updateCallRequestDb(callRequestId, {
-        status: 'dialing',
-        accepted_at: nowIso,
-        dial_started_at: nowIso,
-      })
-        .catch((err) => {
-          debugCallingError('acceptCall', 'Failed to update status to dialing:', err);
-        })
-        .finally(() => {
-          setIsDialing(false);
+      const nowIso = new Date().toISOString();
+      await appendDialLog({
+        id: callRequestId,
+        phoneNumber,
+        customerName,
+        outcome: 'manual_dialed',
+        simSlot,
+        timestamp: nowIso,
+      });
+      onDialLoggedRef.current?.();
+
+      if (isConfigured) {
+        await updateCallRequestDb(callRequestId, {
+          status: 'dialing',
+          accepted_at: nowIso,
+          dial_started_at: nowIso,
         });
-    } else {
+      }
       setIsDialing(false);
-    }
-  }, []);
+    },
+    [incomingCall?.customer_name, simSlot]
+  );
 
-  const declineCall = useCallback(async (callRequestId: string) => {
-    ringtone.stop();
-    setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
-    if (isConfigured) {
-      await updateCallRequestDb(callRequestId, {
-        status: 'cancelled',
-        completed_at: new Date().toISOString(),
-      });
-    }
-  }, []);
+  const declineCall = useCallback(
+    async (callRequestId: string) => {
+      ringtone.stop();
+      const phoneNumber = incomingCall?.phone_number || '';
+      const customerName = incomingCall?.customer_name || 'Customer';
+      setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
 
-  const completeCall = useCallback(async (callRequestId: string) => {
-    ringtone.stop();
-    setIncomingCall((cur) => (cur?.id === callRequestId ? null : cur));
-    if (isConfigured) {
-      await updateCallRequestDb(callRequestId, {
-        status: 'ended',
-        completed_at: new Date().toISOString(),
+      await appendDialLog({
+        id: callRequestId,
+        phoneNumber,
+        customerName,
+        outcome: 'declined',
+        timestamp: new Date().toISOString(),
       });
-    }
-  }, []);
+      onDialLoggedRef.current?.();
+
+      if (isConfigured) {
+        const nowIso = new Date().toISOString();
+        await updateCallRequestDb(callRequestId, {
+          status: 'cancelled',
+          ended_at: nowIso,
+          completed_at: nowIso,
+        });
+      }
+    },
+    [incomingCall]
+  );
 
   return {
     incomingCall,
@@ -638,7 +850,6 @@ export function useDialerListener({
     lastEventAt,
     acceptCall,
     declineCall,
-    completeCall,
     dismissCall: declineCall,
     handleExternalCallRequestId,
   };

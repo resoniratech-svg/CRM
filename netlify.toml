@@ -3,7 +3,11 @@
 [build]
   command = "npx expo export --platform web"
   publish = "dist"
-  environment = { NODE_VERSION = "20" }
+
+[build.environment]
+  NODE_VERSION = "20"
+  SECRETS_SCAN_OMIT_PATHS = ".env.example"
+  SECRETS_SCAN_OMIT_KEYS = "EXPO_PUBLIC_SUPABASE_URL,EXPO_PUBLIC_SUPABASE_ANON_KEY,EXPO_PUBLIC_APP_ENV,EXPO_PUBLIC_DEFAULT_COUNTRY_CODE,EXPO_PUBLIC_VAPID_PUBLIC_KEY,VAPID_SUBJECT,SUPABASE_URL"
 
 [functions]
   directory = "netlify/functions"

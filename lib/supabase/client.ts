@@ -5,6 +5,7 @@
 // ==============================================================================
 
 import { createClient } from '@supabase/supabase-js';
+import { Platform } from 'react-native';
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -31,11 +32,20 @@ if (typeof window === 'undefined' && typeof WebSocket === 'undefined') {
   }
 }
 
+let nativeStorage: any = undefined;
+if (Platform.OS !== 'web') {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    nativeStorage = require('@react-native-async-storage/async-storage').default;
+  } catch {}
+}
+
 export const supabase = createClient<any>(
   supabaseUrl || 'https://placeholder.supabase.co',
   supabaseAnonKey || 'placeholder-anon-key',
   {
     auth: {
+      ...(nativeStorage ? { storage: nativeStorage } : {}),
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: false,

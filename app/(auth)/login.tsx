@@ -11,8 +11,9 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Image,
 } from 'react-native';
-import { Lock, Mail, ArrowRight, Building2, ShieldCheck } from 'lucide-react-native';
+import { Lock, Mail, ArrowRight, ShieldCheck } from 'lucide-react-native';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
@@ -85,24 +86,29 @@ export default function LoginScreen({ onLoginSuccess }: { onLoginSuccess?: () =>
             shadowRadius: 20,
           }}
         >
-          {/* Logo & Header */}
+          {/* Official Resonira CRM Logo & Header */}
           <View style={{ alignItems: 'center', marginBottom: 28 }}>
             <View
               style={{
-                width: 54,
-                height: 54,
-                borderRadius: 16,
-                backgroundColor: '#0d9488',
+                width: 104,
+                height: 104,
+                borderRadius: 22,
+                backgroundColor: '#ffffff',
                 alignItems: 'center',
                 justifyContent: 'center',
                 marginBottom: 16,
-                shadowColor: '#0d9488',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.4,
-                shadowRadius: 10,
+                padding: 8,
+                shadowColor: '#4f46e5',
+                shadowOffset: { width: 0, height: 6 },
+                shadowOpacity: 0.3,
+                shadowRadius: 14,
               }}
             >
-              <Building2 size={30} color="#ffffff" />
+              <Image
+                source={require('@/assets/resonira-logo.png')}
+                style={{ width: 88, height: 88 }}
+                resizeMode="contain"
+              />
             </View>
             <Text
               style={{

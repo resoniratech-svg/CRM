@@ -4,10 +4,19 @@
 
 import { Linking, Platform } from 'react-native';
 import { Device } from '@/lib/supabase/types';
+import { getPersistedItem, setPersistedItem } from '@/lib/storage';
 
 export const DEBUG_CALLING =
-  typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-    ? window.localStorage.getItem('DEBUG_CALLING') !== 'false'
+  Platform.OS === 'web' &&
+  typeof window !== 'undefined' &&
+  typeof window.localStorage !== 'undefined'
+    ? (() => {
+        try {
+          return window.localStorage.getItem('DEBUG_CALLING') !== 'false';
+        } catch {
+          return true;
+        }
+      })()
     : true;
 
 export function debugCallingLog(tag: string, ...args: any[]) {
@@ -28,8 +37,18 @@ const PAIRED_DEVICE_KEY = 'resonira_paired_device_id';
 const LAN_HOST_KEY = 'resonira_lan_host_url';
 let memoryPairedDeviceId: string | null = null;
 
+export async function loadStoredPairedDeviceId(): Promise<string | null> {
+  const val = await getPersistedItem(PAIRED_DEVICE_KEY);
+  if (val) memoryPairedDeviceId = val;
+  return val;
+}
+
 export function getStoredPairedDeviceId(): string | null {
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    typeof window.localStorage !== 'undefined'
+  ) {
     try {
       return window.localStorage.getItem(PAIRED_DEVICE_KEY);
     } catch {
@@ -41,34 +60,34 @@ export function getStoredPairedDeviceId(): string | null {
 
 export function setStoredPairedDeviceId(deviceId: string | null) {
   memoryPairedDeviceId = deviceId;
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
-    try {
-      if (deviceId) {
-        window.localStorage.setItem(PAIRED_DEVICE_KEY, deviceId);
-      } else {
-        window.localStorage.removeItem(PAIRED_DEVICE_KEY);
-      }
-    } catch {}
-  }
+  setPersistedItem(PAIRED_DEVICE_KEY, deviceId);
 }
 
 export function getStoredLanHostUrl(): string {
-  if (typeof window !== 'undefined') {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
     try {
-      const saved = window.localStorage.getItem(LAN_HOST_KEY);
-      if (saved) return saved;
+      if (typeof window.localStorage !== 'undefined') {
+        const saved = window.localStorage.getItem(LAN_HOST_KEY);
+        if (saved) return saved;
+      }
+      if (window.location) {
+        const { protocol, hostname, port, origin } = window.location;
+        if (hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
+          return origin;
+        }
+        return `${protocol}//192.168.1.157${port ? `:${port}` : ''}`;
+      }
     } catch {}
-    const { protocol, hostname, port, origin } = window.location;
-    if (hostname !== 'localhost' && hostname !== '127.0.0.1') {
-      return origin;
-    }
-    return `${protocol}//192.168.1.157${port ? `:${port}` : ''}`;
   }
-  return 'http://192.168.1.157:8081';
+  return process.env.EXPO_PUBLIC_SITE_URL || 'https://your-site.netlify.app';
 }
 
 export function setStoredLanHostUrl(url: string) {
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    typeof window.localStorage !== 'undefined'
+  ) {
     try {
       window.localStorage.setItem(LAN_HOST_KEY, url.trim().replace(/\/+$/, ''));
     } catch {}

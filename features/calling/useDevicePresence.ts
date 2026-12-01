@@ -97,6 +97,7 @@ export async function registerOrPairDeviceDb(params: {
 }): Promise<Device> {
   const nowIso = new Date().toISOString();
   const token = `pair_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+  const pairExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
 
   // Deactivate prior active devices for this agent
   const deactRes = await supabase
@@ -117,6 +118,7 @@ export async function registerOrPairDeviceDb(params: {
     platform: params.platform,
     expo_push_token: params.expoPushToken || `web-companion-${Date.now()}`,
     pairing_token: token,
+    pairing_token_expires_at: pairExpiresAt,
     is_active: true,
     last_seen_at: nowIso,
   };
@@ -150,10 +152,27 @@ export async function registerOrPairDeviceDb(params: {
   return (Array.isArray(restRes.data) ? restRes.data[0] : restRes.data) as Device;
 }
 
+export async function refreshPairingTokenDb(deviceId: string): Promise<Device | null> {
+  const token = `pair_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+  const pairExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  return updateDeviceDb(deviceId, {
+    pairing_token: token,
+    pairing_token_expires_at: pairExpiresAt,
+  });
+}
+
 export async function claimPairingTokenDb(agentId: string, pairToken: string): Promise<Device | null> {
   const devices = await fetchAgentDevicesDb(agentId);
   const match = devices.find((d) => d.pairing_token === pairToken || d.id === pairToken);
   if (!match) return null;
+
+  if (
+    match.pairing_token === pairToken &&
+    match.pairing_token_expires_at &&
+    Date.now() > new Date(match.pairing_token_expires_at).getTime()
+  ) {
+    throw new Error('Pairing QR code expired (5-minute limit). Generate a fresh QR link on desktop.');
+  }
 
   const activated = await setActiveDeviceExclusiveDb(agentId, match.id);
   if (activated) {

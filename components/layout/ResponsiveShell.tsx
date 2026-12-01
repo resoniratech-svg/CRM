@@ -11,6 +11,7 @@ import {
   useWindowDimensions,
   ScrollView,
   Platform,
+  Image,
 } from 'react-native';
 import {
   LayoutDashboard,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react-native';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Badge } from '@/components/ui/Badge';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export type ActiveNavTab =
   | 'dashboard'
@@ -63,6 +65,7 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
   children,
 }) => {
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const isDesktop = width >= 1024;
   const { profile, role, isAdmin, signOut } = useAuth();
 
@@ -97,22 +100,27 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, marginBottom: 24 }}>
               <View
                 style={{
-                  width: 38,
-                  height: 38,
+                  width: 42,
+                  height: 42,
                   borderRadius: 10,
-                  backgroundColor: '#0d9488',
+                  backgroundColor: '#ffffff',
                   alignItems: 'center',
                   justifyContent: 'center',
+                  padding: 3,
                 }}
               >
-                <Building2 size={20} color="#ffffff" />
+                <Image
+                  source={require('@/assets/resonira-logo.png')}
+                  style={{ width: 36, height: 36 }}
+                  resizeMode="contain"
+                />
               </View>
               <View>
                 <Text style={{ fontSize: 18, fontWeight: '900', color: '#f8fafc', letterSpacing: -0.5 }}>
                   Resonira
                 </Text>
                 <Text style={{ fontSize: 10, fontWeight: '700', color: '#2dd4bf', textTransform: 'uppercase', letterSpacing: 1 }}>
-                  Technologies
+                  CRM Suite
                 </Text>
               </View>
             </View>
@@ -341,36 +349,46 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
   }
 
   // MOBILE SHELL (< 1024px)
+  const topInset = Math.max(insets.top, Platform.OS === 'ios' ? 44 : 12);
+  const bottomInset = Math.max(insets.bottom, Platform.OS === 'ios' ? 16 : 6);
+
   return (
     <View style={{ flex: 1, backgroundColor: '#090d16' }}>
       {/* Mobile Top Bar */}
       <View
         style={{
-          paddingTop: Platform.OS === 'ios' ? 44 : 12,
-          paddingBottom: 12,
-          paddingHorizontal: 16,
+          paddingTop: topInset + 4,
+          paddingBottom: 10,
+          paddingHorizontal: 14,
           backgroundColor: '#0f172a',
           borderBottomWidth: 1,
           borderBottomColor: '#1e293b',
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 8,
         }}
       >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
           <View
             style={{
-              width: 30,
-              height: 30,
+              width: 32,
+              height: 32,
               borderRadius: 8,
-              backgroundColor: '#0d9488',
+              backgroundColor: '#ffffff',
               alignItems: 'center',
               justifyContent: 'center',
+              padding: 2,
+              flexShrink: 0,
             }}
           >
-            <Building2 size={16} color="#ffffff" />
+            <Image
+              source={require('@/assets/resonira-logo.png')}
+              style={{ width: 28, height: 28 }}
+              resizeMode="contain"
+            />
           </View>
-          <Text style={{ fontSize: 16, fontWeight: '900', color: '#f8fafc' }}>
+          <Text style={{ fontSize: 16, fontWeight: '900', color: '#f8fafc' }} numberOfLines={1}>
             Resonira
           </Text>
           <Badge label={role} variant={isAdmin ? 'purple' : 'info'} size="sm" />
@@ -384,11 +402,12 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
             alignItems: 'center',
             gap: 6,
             backgroundColor: '#1e293b',
-            paddingVertical: 4,
+            paddingVertical: 5,
             paddingHorizontal: 10,
             borderRadius: 999,
             borderWidth: 1,
             borderColor: '#334155',
+            flexShrink: 0,
           }}
         >
           <View
@@ -412,19 +431,21 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
       </View>
 
       {/* Main Content Area */}
-      <View style={{ flex: 1 }}>{children}</View>
+      <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
 
       {/* Mobile Bottom Tab Bar */}
       <View
         style={{
-          height: 60,
+          minHeight: 56 + bottomInset,
           backgroundColor: '#0f172a',
           borderTopWidth: 1,
           borderTopColor: '#1e293b',
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-around',
-          paddingBottom: Platform.OS === 'ios' ? 16 : 4,
+          paddingTop: 6,
+          paddingBottom: bottomInset,
+          paddingHorizontal: 4,
         }}
       >
         {[
@@ -449,11 +470,12 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
               <Icon size={20} color={isActive ? '#2dd4bf' : '#64748b'} />
               <Text
                 style={{
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: isActive ? '700' : '500',
                   color: isActive ? '#2dd4bf' : '#64748b',
                   marginTop: 3,
                 }}
+                numberOfLines={1}
               >
                 {item.label}
               </Text>

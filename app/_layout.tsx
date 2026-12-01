@@ -9,7 +9,12 @@ import { AuthProvider } from '@/features/auth/AuthContext';
 import { ToastProvider } from '@/components/ui/Toast';
 import { Slot } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { initNativeBackgroundPushTask } from '@/lib/calling/backgroundPush';
+
+if (Platform.OS === 'android') {
+  initNativeBackgroundPushTask();
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {

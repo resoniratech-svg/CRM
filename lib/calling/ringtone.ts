@@ -3,6 +3,7 @@
 // Supports explicit user-gesture unlock (AudioContext.resume) for iOS/Android web
 // ==============================================================================
 
+import { Platform, Vibration } from 'react-native';
 import { debugCallingLog, debugCallingWarn } from './telephony';
 
 class RingtoneManager {
@@ -12,7 +13,7 @@ class RingtoneManager {
   private timer: any = null;
 
   private getOrCreateContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioContextClass) return null;
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
@@ -102,7 +103,11 @@ class RingtoneManager {
     this.isRinging = true;
     debugCallingLog('ringtone.start', 'Starting ringtone + vibration');
 
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.vibrate([400, 200, 400, 200, 400]);
+      } catch {}
+    } else if (typeof navigator !== 'undefined' && navigator.vibrate) {
       try {
         navigator.vibrate([400, 200, 400, 200, 400]);
       } catch {}
@@ -112,7 +117,11 @@ class RingtoneManager {
 
     this.timer = setInterval(() => {
       if (!this.isRinging) return;
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      if (Platform.OS !== 'web') {
+        try {
+          Vibration.vibrate([400, 200, 400, 200, 400]);
+        } catch {}
+      } else if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try {
           navigator.vibrate([400, 200, 400, 200, 400]);
         } catch {}
@@ -130,7 +139,11 @@ class RingtoneManager {
       clearInterval(this.timer);
       this.timer = null;
     }
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.cancel();
+      } catch {}
+    } else if (typeof navigator !== 'undefined' && navigator.vibrate) {
       try {
         navigator.vibrate(0);
       } catch {}

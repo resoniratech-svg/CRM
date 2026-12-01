@@ -1,5 +1,5 @@
 -- ==============================================================================
--- Resonira CRM: Realtime Companion Calling, Interested Status & Strict RLS
+-- Resonira CRM: Native Android Auto-Dialer, Web Companion & Interested Status
 -- Consolidated idempotent migration
 -- ==============================================================================
 
@@ -23,15 +23,19 @@ END $$;
 -- 2. Set REPLICA IDENTITY FULL on call_requests so filtered UPDATEs deliver full payloads
 ALTER TABLE public.call_requests REPLICA IDENTITY FULL;
 
--- 3. Update call_requests schema (device targeting, 60s expiry, accepted/ringing, nullable customer for tests)
+-- 3. Update call_requests schema for full native call lifecycle + failure tracking
 ALTER TABLE public.call_requests
     ALTER COLUMN customer_id DROP NOT NULL;
 
 ALTER TABLE public.call_requests
     ADD COLUMN IF NOT EXISTS device_id UUID REFERENCES public.devices(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ DEFAULT (now() + interval '60 seconds'),
-    ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS ringing_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS connected_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS duration_seconds INTEGER,
+    ADD COLUMN IF NOT EXISTS failure_reason TEXT,
     ADD COLUMN IF NOT EXISTS is_test BOOLEAN NOT NULL DEFAULT false;
 
 DO $$
@@ -48,6 +52,12 @@ BEGIN
         EXECUTE format('ALTER TABLE public.call_requests DROP CONSTRAINT %I', c_name);
     END IF;
 
+    -- Normalize legacy statuses before applying strict constraint
+    UPDATE public.call_requests SET status = 'ended' WHERE status = 'completed';
+    UPDATE public.call_requests
+    SET status = 'expired'
+    WHERE status NOT IN ('pending', 'dialing', 'connected', 'ended', 'failed', 'missed', 'expired', 'cancelled');
+
     ALTER TABLE public.call_requests
         ADD CONSTRAINT call_requests_status_check
         CHECK (status IN (
@@ -55,22 +65,23 @@ BEGIN
             'dialing',
             'connected',
             'ended',
+            'failed',
             'missed',
             'expired',
-            'cancelled',
-            'completed',
-            'failed'
+            'cancelled'
         ));
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_call_requests_device_id ON public.call_requests(device_id);
 CREATE INDEX IF NOT EXISTS idx_call_requests_agent_status ON public.call_requests(agent_id, status, triggered_at DESC);
 
--- 4. Devices pairing tokens, Web Push subscription & exclusive active-device trigger
+-- 4. Devices pairing tokens (5-minute expiry), push_subscription, SIM preference & exclusive active-device trigger
 ALTER TABLE public.devices
     ADD COLUMN IF NOT EXISTS pairing_token TEXT DEFAULT replace(gen_random_uuid()::text, '-', ''),
-    ADD COLUMN IF NOT EXISTS pairing_token_expires_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS push_subscription JSONB;
+    ADD COLUMN IF NOT EXISTS pairing_token_expires_at TIMESTAMPTZ DEFAULT (now() + interval '5 minutes'),
+    ADD COLUMN IF NOT EXISTS push_subscription JSONB,
+    ADD COLUMN IF NOT EXISTS selected_sim_slot INTEGER,
+    ADD COLUMN IF NOT EXISTS selected_sim_label TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_devices_pairing_token ON public.devices(pairing_token);
 
@@ -116,7 +127,6 @@ BEGIN
         EXECUTE format('ALTER TABLE public.customers DROP CONSTRAINT %I', c_name);
     END IF;
 
-    -- Normalize any legacy unexpected statuses before applying constraint
     UPDATE public.customers
     SET status = 'New'
     WHERE status IS NULL OR status NOT IN ('New', 'Contacted', 'Interested', 'Follow-up', 'Converted', 'Lost');
@@ -126,7 +136,6 @@ BEGIN
         CHECK (status IN ('New', 'Contacted', 'Interested', 'Follow-up', 'Converted', 'Lost'));
 END $$;
 
--- Update on_call_logged trigger so 'Interested' keeps status 'Interested' even when follow_up_at is set
 CREATE OR REPLACE FUNCTION public.on_call_logged()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -176,8 +185,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Backfill: set status 'Interested' (and last_disposition / last_called_at)
--- for customers whose latest row in calls has disposition 'Interested'
 WITH latest_calls AS (
     SELECT DISTINCT ON (customer_id)
         customer_id,

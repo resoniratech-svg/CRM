@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Native generated build folder (regenerated via `npx expo prebuild --platform android`)
+android/
+
 # Expo & Build artifacts
 .expo/
 dist/

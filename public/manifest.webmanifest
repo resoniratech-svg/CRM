@@ -1,14 +1,20 @@
 {
-  "name": "Resonira CRM Dialer Companion",
-  "short_name": "Resonira CRM",
-  "description": "Mobile dialer companion and CRM workspace for Resonira Technologies",
+  "name": "Resonira CRM",
+  "short_name": "Resonira",
+  "description": "Resonira CRM and Mobile SIM Dialer Companion",
   "start_url": "/companion",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#090d16",
-  "theme_color": "#0d9488",
+  "background_color": "#ffffff",
+  "theme_color": "#4f46e5",
   "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "/icon-192.png",
       "sizes": "192x192",

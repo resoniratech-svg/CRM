@@ -1,6 +1,10 @@
 // ==============================================================================
 // Resonira CRM: Active Call Status & Control Modal (Desktop Caller Station)
-// States: Waiting for <device>... -> Phone ringing -> Connected 00:00 -> End/Retry
+// Real states:
+//   pending   -> Waiting for <device>... (or Phone ringing)
+//   dialing   -> Dialing... (timer stays 00:00)
+//   connected -> Connected 00:00 (timer starts on connected)
+//   ended     -> Auto-opens DispositionModal with duration_seconds
 // ==============================================================================
 
 import React, { useEffect, useState, useRef } from 'react';
@@ -47,20 +51,22 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const [elapsed, setElapsed] = useState(0);
   const [manualConnected, setManualConnected] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoEndedFiredRef = useRef<string | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const rawPhone = customer.contact_no || customer.primary_phone || '';
 
-  const isConnected =
-    manualConnected || currentStatus === 'dialing' || currentStatus === 'connected';
+  const isDialing = currentStatus === 'dialing' && !manualConnected;
+  const isConnected = manualConnected || currentStatus === 'connected';
   const isRinging =
-    !isConnected && currentStatus === 'pending' && Boolean(callRequest?.ringing_at);
-  const isExpired = currentStatus === 'expired' || currentStatus === 'missed';
-  const isDeclined = currentStatus === 'cancelled' || currentStatus === 'failed';
+    !isConnected && !isDialing && currentStatus === 'pending' && Boolean(callRequest?.ringing_at);
+  const isExpired = currentStatus === 'expired' || currentStatus === 'missed' || currentStatus === 'failed';
+  const isDeclined = currentStatus === 'cancelled';
+  const failureWarning = callRequest?.failure_reason || callRequest?.error_message || null;
 
-  // Pulse animation while active
+  // Pulse animation
   useEffect(() => {
-    if (visible && !isExpired && !isDeclined) {
+    if (visible && !isExpired && !isDeclined && currentStatus !== 'ended') {
       Animated.loop(
         Animated.sequence([
           Animated.timing(pulseAnim, { toValue: 1.12, duration: 600, useNativeDriver: true }),
@@ -68,11 +74,18 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
         ])
       ).start();
     }
-  }, [visible, isExpired, isDeclined, pulseAnim]);
+  }, [visible, isExpired, isDeclined, currentStatus, pulseAnim]);
 
-  // Start stopwatch automatically when phone accepts/dials or Mac dial is triggered
+  // Start stopwatch ONLY on 'connected' (or manual fallback connect)
   useEffect(() => {
     if (visible && isConnected) {
+      if (callRequest?.connected_at) {
+        const diff = Math.max(
+          0,
+          Math.floor((Date.now() - new Date(callRequest.connected_at).getTime()) / 1000)
+        );
+        setElapsed(diff);
+      }
       if (!intervalRef.current) {
         intervalRef.current = setInterval(() => {
           setElapsed((e) => e + 1);
@@ -90,9 +103,24 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
         intervalRef.current = null;
       }
     };
-  }, [visible, isConnected]);
+  }, [visible, isConnected, callRequest?.connected_at]);
 
-  // Reset state when modal closes or switches callRequestId
+  // Auto-open DispositionModal when phone reports 'ended'
+  useEffect(() => {
+    if (!visible || !callRequestId || currentStatus !== 'ended') return;
+    if (autoEndedFiredRef.current === callRequestId) return;
+    autoEndedFiredRef.current = callRequestId;
+
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    const finalSecs =
+      typeof callRequest?.duration_seconds === 'number' ? callRequest.duration_seconds : elapsed;
+    onDispose(finalSecs);
+  }, [visible, callRequestId, currentStatus, callRequest?.duration_seconds, elapsed, onDispose]);
+
+  // Reset on close / new request
   useEffect(() => {
     if (!visible) {
       setElapsed(0);
@@ -107,6 +135,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   useEffect(() => {
     setElapsed(0);
     setManualConnected(false);
+    autoEndedFiredRef.current = null;
   }, [callRequestId]);
 
   if (!visible) return null;
@@ -122,9 +151,9 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
     setManualConnected(true);
   };
 
-  const handleEndCall = () => {
+  const handleManualEndCall = () => {
     if (intervalRef.current) clearInterval(intervalRef.current);
-    const finalDuration = elapsed || 1;
+    const finalDuration = elapsed;
     onEndCall?.(finalDuration);
     onDispose(finalDuration);
   };
@@ -133,25 +162,27 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
     ? '#10b981'
     : isExpired || isDeclined
       ? '#ef4444'
-      : isRinging
+      : isDialing || isRinging
         ? '#f59e0b'
         : '#38bdf8';
 
   const statusHeadline = isConnected
-    ? `Connected ${formatTime(elapsed)} · ${activeDeviceName}`
-    : isExpired
-      ? 'Phone did not respond (60s timeout)'
-      : isDeclined
-        ? `Declined on ${activeDeviceName}`
-        : isRinging
-          ? `Phone ringing on ${activeDeviceName}...`
-          : `Waiting for ${activeDeviceName}...`;
+    ? `Connected ${formatTime(elapsed)}`
+    : isDialing
+      ? `Dialing... (${activeDeviceName})`
+      : isExpired
+        ? 'Phone did not respond (60s timeout)'
+        : isDeclined
+          ? `Cancelled on ${activeDeviceName}`
+          : isRinging
+            ? `Phone ringing on ${activeDeviceName}...`
+            : `Waiting for ${activeDeviceName}...`;
 
   const statusColor = isConnected
     ? '#10b981'
     : isExpired || isDeclined
       ? '#f87171'
-      : isRinging
+      : isDialing || isRinging
         ? '#fbbf24'
         : '#38bdf8';
 
@@ -230,6 +261,28 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
           )}
         </View>
 
+        {/* Permission / Failure Warning Banner */}
+        {Boolean(failureWarning) && (
+          <View
+            style={{
+              width: '100%',
+              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+              borderColor: 'rgba(245, 158, 11, 0.4)',
+              borderWidth: 1,
+              borderRadius: 10,
+              padding: 10,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <AlertTriangle size={16} color="#fbbf24" />
+            <Text style={{ fontSize: 12, color: '#fbbf24', fontWeight: '700', flex: 1 }}>
+              {failureWarning}
+            </Text>
+          </View>
+        )}
+
         {/* Live Status & Timer Box */}
         <View
           style={{
@@ -267,20 +320,19 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
             </Text>
           </View>
 
-          {/* Progress Steps Indicator */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
-            <Text style={{ fontSize: 11, color: '#94a3b8' }}>
-              {isConnected
-                ? '🟢 SIM Dialing Active'
+          <Text style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center' }}>
+            {isConnected
+              ? '🟢 Call active — timer running (Android OFFHOOK begins on SIM session; auto-logs on hang-up)'
+              : isDialing
+                ? '📞 Placing SIM call on phone — waiting for SIM state...'
                 : isRinging
-                  ? '🔔 Tap "CALL VIA SIM" on phone'
+                  ? '🔔 Phone alerted — awaiting call start...'
                   : isExpired || isDeclined
-                    ? 'No response from mobile companion'
+                    ? 'No dial completed on mobile companion'
                     : isDeviceOnline
-                      ? '📡 Sending to online companion...'
-                      : '⚠️ Companion appears offline — check phone screen'}
-            </Text>
-          </View>
+                      ? '📡 Sending to online Android dialer...'
+                      : '⚠️ Active phone is offline — check Resonira Dialer app on phone'}
+          </Text>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
             <Clock size={18} color={isConnected ? '#10b981' : '#64748b'} />
@@ -292,7 +344,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                 fontFamily: 'monospace',
               }}
             >
-              {formatTime(elapsed)}
+              {isConnected ? formatTime(elapsed) : '00:00'}
             </Text>
           </View>
         </View>
@@ -311,7 +363,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
 
           {!isConnected && !isExpired && !isDeclined && (
             <Button
-              title="▶ Mark Connected / Start Timer"
+              title="▶ Mark Connected (Manual Timer)"
               size="md"
               variant="primary"
               icon={<CheckCircle2 size={15} color="#fff" />}
@@ -319,7 +371,6 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
             />
           )}
 
-          {/* Direct Mac Fallback */}
           <Button
             title="📞 Dial from this Mac (FaceTime / Chrome Sync)"
             size="md"
@@ -327,16 +378,14 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
             onPress={handleDirectMacDial}
           />
 
-          {/* End Call & Log Disposition */}
           <Button
             title="🔴 End Call & Log Disposition"
             size="lg"
             variant="success"
-            onPress={handleEndCall}
+            onPress={handleManualEndCall}
           />
         </View>
 
-        {/* Cancel */}
         <Pressable onPress={onCancel} style={{ paddingVertical: 4, paddingHorizontal: 20 }}>
           <Text style={{ fontSize: 13, color: '#64748b', fontWeight: '500', textDecorationLine: 'underline' }}>
             Dismiss Without Logging

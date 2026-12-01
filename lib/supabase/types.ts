@@ -46,11 +46,10 @@ export type CallRequestStatus =
   | 'dialing'
   | 'connected'
   | 'ended'
+  | 'failed'
   | 'missed'
   | 'expired'
-  | 'cancelled'
-  | 'completed'
-  | 'failed';
+  | 'cancelled';
 
 export type DevicePlatform = 'android' | 'ios' | 'web';
 
@@ -178,10 +177,14 @@ export interface CallRequest {
   phone_number: string;
   status: CallRequestStatus;
   error_message?: string | null;
+  failure_reason?: string | null;
   triggered_at: string;
   expires_at?: string | null;
   ringing_at?: string | null;
   accepted_at?: string | null;
+  connected_at?: string | null;
+  ended_at?: string | null;
+  duration_seconds?: number | null;
   dial_started_at?: string | null;
   completed_at?: string | null;
   is_test?: boolean;
@@ -194,9 +197,13 @@ export interface Device {
   device_name: string;
   platform: DevicePlatform;
   expo_push_token: string;
+  fcm_token?: string | null;
+  device_manufacturer?: string | null;
   push_subscription?: Record<string, any> | null;
   pairing_token?: string | null;
   pairing_token_expires_at?: string | null;
+  selected_sim_slot?: number | null;
+  selected_sim_label?: string | null;
   is_active: boolean;
   last_seen_at: string;
   registered_at: string;

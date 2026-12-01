@@ -3,8 +3,9 @@
 // Integrated with Device-Targeted Remote Calling, Presence, and Dispositions
 // ==============================================================================
 
-import React, { useState } from 'react';
-import { View, Text, ActivityIndicator } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, ActivityIndicator, Platform, Pressable, Image } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useAuth } from '@/features/auth/AuthContext';
 import LoginScreen from './(auth)/login';
 import { ResponsiveShell, ActiveNavTab } from '@/components/layout/ResponsiveShell';
@@ -32,11 +33,23 @@ import {
   getStoredPairedDeviceId,
   debugCallingError,
 } from '@/lib/calling/telephony';
-import { getFastModeEnabled } from '@/lib/calling/nativeDialer';
+import {
+  getAutoDialEnabled,
+  getFastModeEnabled,
+  getSelectedSimSlot,
+  hasNativeDirectCall,
+  refreshNativeFcmToken,
+  startDialerForegroundService,
+  syncNativeBackgroundConfig,
+} from '@/lib/calling/nativeDialer';
+import { initNativeBackgroundPushTask } from '@/lib/calling/backgroundPush';
+import { supabase } from '@/lib/supabase/client';
+import { updateDeviceDb } from '@/features/calling/useDevicePresence';
 
 export default function IndexPage() {
   const { user, profile, isLoading } = useAuth();
   const { showToast } = useToast();
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ActiveNavTab>('dashboard');
   const [customerStatusFilter, setCustomerStatusFilter] = useState<CustomerStatus | ''>('');
   const [newCustomerModal, setNewCustomerModal] = useState(false);
@@ -56,6 +69,51 @@ export default function IndexPage() {
   const isMobile = isMobileClient();
   const pairedDeviceId = getStoredPairedDeviceId() || activeDevice?.id || null;
 
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      initNativeBackgroundPushTask();
+    }
+  }, []);
+
+  // Sync native Kotlin Foreground Service + Supabase session + FCM token directly on Android launch
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !hasNativeDirectCall() || !profile?.id) return;
+    let active = true;
+
+    async function bootNativeBackgroundService() {
+      const { data } = await supabase.auth.getSession();
+      const session = data?.session;
+      const targetDevId = pairedDeviceId || activeDevice?.id || '';
+      if (!active || !session?.access_token) return;
+
+      await syncNativeBackgroundConfig({
+        supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL || '',
+        supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token || '',
+        expiresAtSec: session.expires_at,
+        agentId: profile!.id,
+        deviceId: targetDevId,
+        deviceName: activeDevice?.device_name || 'Android Dialer',
+        autoDialEnabled: getAutoDialEnabled(),
+        selectedSimSlot: getSelectedSimSlot(),
+      });
+
+      if (targetDevId) {
+        await startDialerForegroundService().catch(() => {});
+        const fcm = await refreshNativeFcmToken();
+        if (fcm && active) {
+          updateDeviceDb(targetDevId, { fcm_token: fcm }).catch(() => {});
+        }
+      }
+    }
+
+    bootNativeBackgroundService();
+    return () => {
+      active = false;
+    };
+  }, [profile?.id, pairedDeviceId, activeDevice?.id, activeDevice?.device_name]);
+
   // Keep heartbeat alive if user opened "/" directly in mobile companion mode
   useCompanionHeartbeat(pairedDeviceId, Boolean(isMobile && profile && pairedDeviceId));
 
@@ -70,6 +128,7 @@ export default function IndexPage() {
   const { incomingCall, isDialing, acceptCall, declineCall } = useDialerListener({
     agentId: profile?.id || null,
     deviceId: pairedDeviceId,
+    isActiveDevice: Boolean(activeDevice && pairedDeviceId === activeDevice.id),
     isActive: Boolean(isMobile && profile),
     authKey: user?.id || profile?.id || null,
   });
@@ -129,9 +188,14 @@ export default function IndexPage() {
 
   if (isLoading) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#090d16', justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color="#0d9488" />
-        <Text style={{ marginTop: 12, color: '#94a3b8', fontSize: 14 }}>
+      <View style={{ flex: 1, backgroundColor: '#ffffff', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+        <Image
+          source={require('@/assets/resonira-logo.png')}
+          style={{ width: 132, height: 132, marginBottom: 18 }}
+          resizeMode="contain"
+        />
+        <ActivityIndicator size="large" color="#4f46e5" />
+        <Text style={{ marginTop: 12, color: '#334155', fontSize: 14, fontWeight: '600' }}>
           Loading Resonira CRM...
         </Text>
       </View>
@@ -187,12 +251,46 @@ export default function IndexPage() {
     }
   };
 
+  const showAndroidWebApkBanner =
+    Platform.OS === 'web' &&
+    isMobile &&
+    typeof navigator !== 'undefined' &&
+    /Android/i.test(navigator.userAgent) &&
+    !hasNativeDirectCall();
+
   return (
     <View style={{ flex: 1 }}>
+      {showAndroidWebApkBanner && (
+        <Pressable
+          onPress={() => router.push('/download')}
+          style={{
+            backgroundColor: '#042f2e',
+            borderBottomWidth: 1,
+            borderBottomColor: '#14b8a6',
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <Text style={{ color: '#5eead4', fontSize: 12, fontWeight: '700', flex: 1 }}>
+            Install the Resonira Dialer app for automatic calling
+          </Text>
+          <Text style={{ color: '#0f172a', backgroundColor: '#14b8a6', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, fontSize: 11, fontWeight: '800' }}>
+            Get APK
+          </Text>
+        </Pressable>
+      )}
       <ResponsiveShell
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        activeDialerDeviceName={activeDevice?.device_name || 'No Phone Paired'}
+        activeDialerDeviceName={
+          activeDevice
+            ? `${activeDevice.device_name}${activeDevice.selected_sim_label ? ` • ${activeDevice.selected_sim_label}` : ''}`
+            : 'No Phone Paired'
+        }
         hasActiveDialer={Boolean(activeDevice)}
         isDialerOnline={deviceOnline}
         onOpenNewCustomer={() => {
@@ -219,8 +317,11 @@ export default function IndexPage() {
           activeDeviceName={activeDevice?.device_name || 'No Phone Paired'}
           isDeviceOnline={deviceOnline}
           onRetry={() => handleCallRequest(callingCustomer)}
-          onEndCall={() => {
-            markStatus('ended').catch(() => {});
+          onEndCall={(durationSecs) => {
+            markStatus('ended', {
+              ended_at: new Date().toISOString(),
+              duration_seconds: durationSecs,
+            }).catch(() => {});
           }}
           onDispose={(durationSecs) => {
             setCallDuration(durationSecs);

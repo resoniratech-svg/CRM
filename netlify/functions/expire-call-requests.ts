@@ -16,6 +16,29 @@ function getEnv(key: string): string {
 }
 
 export default async function handler(req: Request): Promise<Response> {
+  if (req.method !== 'POST') {
+    return Response.json({ error: 'Method not allowed' }, { status: 405 });
+  }
+
+  let nextRun: string | undefined;
+  let body: any = null;
+  try {
+    body = await req.json();
+    nextRun = body?.next_run;
+  } catch {}
+
+  // Scheduled Netlify invocations pass next_run; manual HTTP POSTs must present PUSH_WEBHOOK_SECRET.
+  if (!nextRun) {
+    const expectedSecret = getEnv('PUSH_WEBHOOK_SECRET');
+    const provided =
+      req.headers.get('x-webhook-secret') ||
+      req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+      '';
+    if (!expectedSecret || provided !== expectedSecret) {
+      return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+  }
+
   const supabaseUrl = getEnv('SUPABASE_URL') || getEnv('EXPO_PUBLIC_SUPABASE_URL');
   const serviceKey = getEnv('SUPABASE_SERVICE_ROLE_KEY');
 
@@ -23,12 +46,6 @@ export default async function handler(req: Request): Promise<Response> {
     console.warn('expire-call-requests: missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY');
     return Response.json({ ok: false, error: 'Missing server config' }, { status: 500 });
   }
-
-  let nextRun: string | undefined;
-  try {
-    const body = await req.json();
-    nextRun = body?.next_run;
-  } catch {}
 
   const nowIso = new Date().toISOString();
   const baseUrl = supabaseUrl.replace(/\/+$/, '');
