@@ -532,7 +532,7 @@ export default function DialerPairingScreen() {
               Scan <Text style={{ fontWeight: '700', color: '#34d399' }}>QR A</Text> on your Android phone to open the public download page and install the Resonira APK (never needs Netlify login).
             </Text>
             <View style={{ backgroundColor: '#090d16', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#1e293b', gap: 4 }}>
-              <Text style={{ fontSize: 11, color: '#64748b' }}>Public Download Page URL:</Text>
+              <Text style={{ fontSize: 11, color: '#64748b' }}>Encoded QR A Destination:</Text>
               <Text style={{ fontSize: 12, color: '#34d399', fontFamily: 'monospace' }} selectable>
                 {downloadPageUrl}
               </Text>

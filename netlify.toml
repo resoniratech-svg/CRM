@@ -19,11 +19,6 @@
   status = 301
 
 [[redirects]]
-  from = "/downloads/resonira.apk"
-  to = "/downloads/resonira.apk"
-  status = 200
-
-[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
