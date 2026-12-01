@@ -17,7 +17,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react-native';
-import { Customer, CallRequest, CallRequestStatus } from '@/lib/supabase/types';
+import { Customer, CallRequest, CallRequestStatus, CallTrackingMetadata } from '@/lib/supabase/types';
 import { Button } from '@/components/ui/Button';
 import { triggerDirectTel } from '@/lib/calling/telephony';
 
@@ -30,8 +30,8 @@ interface ActiveCallModalProps {
   activeDeviceName?: string;
   isDeviceOnline?: boolean;
   onRetry?: () => void;
-  onEndCall?: (durationSeconds: number) => void;
-  onDispose: (durationSeconds: number) => void;
+  onEndCall?: (tracking: CallTrackingMetadata) => void;
+  onDispose: (tracking: CallTrackingMetadata) => void;
   onCancel: () => void;
 }
 
@@ -49,7 +49,8 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   onCancel,
 }) => {
   const [elapsed, setElapsed] = useState(0);
-  const [manualConnected, setManualConnected] = useState(false);
+  const [manualConnectedAtIso, setManualConnectedAtIso] = useState<string | null>(null);
+  const manualConnected = Boolean(manualConnectedAtIso);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoEndedFiredRef = useRef<string | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -105,6 +106,45 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
     };
   }, [visible, isConnected, callRequest?.connected_at]);
 
+  const buildTrackingMetadata = (endedIsoOverride?: string, manualDurOverride?: number): CallTrackingMetadata => {
+    const nowIso = endedIsoOverride || new Date().toISOString();
+    const initiatedAt = callRequest?.dial_started_at || callRequest?.triggered_at || nowIso;
+    const endedAt = callRequest?.ended_at || nowIso;
+    const connectedAt = callRequest?.connected_at || manualConnectedAtIso || null;
+    const connectedDurationSeconds =
+      typeof callRequest?.duration_seconds === 'number'
+        ? callRequest.duration_seconds
+        : typeof manualDurOverride === 'number'
+          ? manualDurOverride
+          : elapsed;
+
+    let totalDurationSeconds: number | null =
+      typeof callRequest?.total_duration_seconds === 'number'
+        ? callRequest.total_duration_seconds
+        : null;
+    if (totalDurationSeconds === null && initiatedAt && endedAt) {
+      const diff = Math.round((new Date(endedAt).getTime() - new Date(initiatedAt).getTime()) / 1000);
+      if (!Number.isNaN(diff) && diff >= 0) totalDurationSeconds = diff;
+    }
+
+    const trackingSource: CallTrackingMetadata['trackingSource'] =
+      callRequest?.duration_source === 'android_call_log'
+        ? 'android_call_log'
+        : callRequest?.duration_source === 'telephony_offhook' || callRequest?.connected_at
+          ? 'telephony_offhook'
+          : 'desktop_fallback';
+
+    return {
+      callRequestId,
+      initiatedAt,
+      connectedAt,
+      endedAt,
+      connectedDurationSeconds,
+      totalDurationSeconds,
+      trackingSource,
+    };
+  };
+
   // Auto-open DispositionModal when phone reports 'ended'
   useEffect(() => {
     if (!visible || !callRequestId || currentStatus !== 'ended') return;
@@ -115,16 +155,14 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
       clearInterval(intervalRef.current);
       intervalRef.current = null;
     }
-    const finalSecs =
-      typeof callRequest?.duration_seconds === 'number' ? callRequest.duration_seconds : elapsed;
-    onDispose(finalSecs);
-  }, [visible, callRequestId, currentStatus, callRequest?.duration_seconds, elapsed, onDispose]);
+    onDispose(buildTrackingMetadata());
+  }, [visible, callRequestId, currentStatus, callRequest?.duration_seconds, callRequest?.total_duration_seconds, callRequest?.ended_at, elapsed, onDispose]);
 
   // Reset on close / new request
   useEffect(() => {
     if (!visible) {
       setElapsed(0);
-      setManualConnected(false);
+      setManualConnectedAtIso(null);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
@@ -134,7 +172,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
 
   useEffect(() => {
     setElapsed(0);
-    setManualConnected(false);
+    setManualConnectedAtIso(null);
     autoEndedFiredRef.current = null;
   }, [callRequestId]);
 
@@ -148,14 +186,15 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
 
   const handleDirectMacDial = () => {
     triggerDirectTel(rawPhone);
-    setManualConnected(true);
+    setManualConnectedAtIso((prev) => prev || new Date().toISOString());
   };
 
   const handleManualEndCall = () => {
     if (intervalRef.current) clearInterval(intervalRef.current);
-    const finalDuration = elapsed;
-    onEndCall?.(finalDuration);
-    onDispose(finalDuration);
+    const endedIso = new Date().toISOString();
+    const meta = buildTrackingMetadata(endedIso, elapsed);
+    onEndCall?.(meta);
+    onDispose(meta);
   };
 
   const borderColor = isConnected
@@ -363,11 +402,11 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
 
           {!isConnected && !isExpired && !isDeclined && (
             <Button
-              title="▶ Mark Connected (Manual Timer)"
+              title="▶ Mark Connected (Fallback Timer)"
               size="md"
               variant="primary"
               icon={<CheckCircle2 size={15} color="#fff" />}
-              onPress={() => setManualConnected(true)}
+              onPress={() => setManualConnectedAtIso(new Date().toISOString())}
             />
           )}
 

@@ -24,6 +24,7 @@ import {
   attemptNativeAutoDial,
   canDialWithinRateLimit,
   getAutoDialEnabled,
+  getRecentOutgoingCallDuration,
   getSelectedSimSlot,
   hasNativeDirectCall,
   isValidCallablePhone,
@@ -364,6 +365,7 @@ export function useDialerListener({
   // Tracks active native phone call to emit connected/ended/duration_seconds
   const activeNativeCallRef = useRef<{
     id: string;
+    phoneNumber: string;
     startedAtMs: number;
     sawOffhook: boolean;
     connectedAtMs: number | null;
@@ -378,25 +380,53 @@ export function useDialerListener({
       const tracked = activeNativeCallRef.current;
       if (!tracked) return;
 
-      const nowIso = new Date().toISOString();
+      const eventMs = evt.timestampMs || Date.now();
+      const nowIso = new Date(eventMs).toISOString();
       if (evt.state === 'OFFHOOK' && !tracked.sawOffhook) {
         tracked.sawOffhook = true;
-        tracked.connectedAtMs = Date.now();
+        tracked.connectedAtMs = eventMs;
         await updateCallRequestDb(tracked.id, {
           status: 'connected',
           connected_at: nowIso,
         });
       } else if (evt.state === 'IDLE' && (tracked.sawOffhook || Date.now() - tracked.startedAtMs > 2500)) {
-        const durationSeconds = tracked.connectedAtMs
-          ? Math.max(1, Math.round((Date.now() - tracked.connectedAtMs) / 1000))
-          : 0;
         const callId = tracked.id;
+        const phone = tracked.phoneNumber;
+        const startedAtMs = tracked.startedAtMs;
+        const offhookConnectedMs = tracked.connectedAtMs;
+        const endedAtMs = eventMs;
         activeNativeCallRef.current = null;
+
+        const totalDurationSeconds = Math.max(0, Math.round((endedAtMs - startedAtMs) / 1000));
+        const callLogRes = await getRecentOutgoingCallDuration(phone, startedAtMs);
+
+        let connectedDurationSeconds: number;
+        let durationSource: 'android_call_log' | 'telephony_offhook';
+        let connectedAtIso: string | null;
+
+        if (callLogRes.found) {
+          connectedDurationSeconds = callLogRes.durationSeconds;
+          durationSource = 'android_call_log';
+          connectedAtIso =
+            connectedDurationSeconds > 0
+              ? new Date(endedAtMs - connectedDurationSeconds * 1000).toISOString()
+              : null;
+        } else {
+          connectedDurationSeconds = offhookConnectedMs
+            ? Math.max(1, Math.round((endedAtMs - offhookConnectedMs) / 1000))
+            : 0;
+          durationSource = 'telephony_offhook';
+          connectedAtIso = offhookConnectedMs ? new Date(offhookConnectedMs).toISOString() : null;
+        }
+
         await updateCallRequestDb(callId, {
           status: 'ended',
           ended_at: nowIso,
           completed_at: nowIso,
-          duration_seconds: durationSeconds,
+          connected_at: connectedAtIso,
+          duration_seconds: connectedDurationSeconds,
+          total_duration_seconds: totalDurationSeconds,
+          duration_source: durationSource,
         });
       }
     });
@@ -552,6 +582,7 @@ export function useDialerListener({
         if (dialRes.ok) {
           activeNativeCallRef.current = {
             id: req.id,
+            phoneNumber: req.phone_number,
             startedAtMs: Date.now(),
             sawOffhook: false,
             connectedAtMs: null,
@@ -780,6 +811,7 @@ export function useDialerListener({
         if (res.ok) {
           activeNativeCallRef.current = {
             id: callRequestId,
+            phoneNumber,
             startedAtMs: Date.now(),
             sawOffhook: false,
             connectedAtMs: null,

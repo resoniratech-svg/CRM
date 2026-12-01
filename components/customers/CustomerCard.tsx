@@ -6,11 +6,12 @@
 import React from 'react';
 import { View, Text, Pressable } from 'react-native';
 import { Phone, MapPin, Building2, Clock } from 'lucide-react-native';
-import { Customer } from '@/lib/supabase/types';
+import { Customer, CallDisposition } from '@/lib/supabase/types';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/Badge';
 
 interface CustomerCardProps {
   customer: Customer;
+  dispositions?: CallDisposition[];
   onPress: () => void;
   selected?: boolean;
 }
@@ -24,7 +25,7 @@ function timeAgo(dateStr: string) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, onPress, selected }) => {
+export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, dispositions = [], onPress, selected }) => {
   return (
     <Pressable
       onPress={onPress}
@@ -72,6 +73,30 @@ export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, onPress, s
           "{customer.remarks}"
         </Text>
       ) : null}
+
+      {/* Active List Memberships (multi-select call outcomes) */}
+      {dispositions.length > 0 && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+          {dispositions.map((disp) => (
+            <Badge
+              key={disp}
+              label={disp}
+              variant={
+                disp === 'Converted' || disp === 'Connected'
+                  ? 'success'
+                  : disp === 'Interested'
+                  ? 'info'
+                  : disp === 'Call Back Later'
+                  ? 'warning'
+                  : disp === 'Not Interested' || disp === 'Not Reachable' || disp === 'Wrong Number'
+                  ? 'danger'
+                  : 'neutral'
+              }
+              size="sm"
+            />
+          ))}
+        </View>
+      )}
 
       {/* Contact no & Contacted Date */}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>

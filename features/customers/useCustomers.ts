@@ -6,11 +6,24 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase, isConfigured } from '@/lib/supabase/client';
 import { MOCK_CUSTOMERS, MOCK_PROFILES } from '@/lib/supabase/mock-data';
-import { Customer, CustomerStatus } from '@/lib/supabase/types';
+import { Customer, CustomerStatus, CallDisposition, CustomerDisposition } from '@/lib/supabase/types';
+
+export const ALL_CALL_DISPOSITIONS: CallDisposition[] = [
+  'Connected',
+  'Interested',
+  'Converted',
+  'Call Back Later',
+  'Not Reachable',
+  'Busy',
+  'No Answer',
+  'Not Interested',
+  'Wrong Number',
+];
 
 export interface CustomerFilters {
   search?: string;
   status?: CustomerStatus | '';
+  disposition?: CallDisposition | '';
   agentId?: string;
   tags?: string[];
 }
@@ -136,6 +149,70 @@ export function useCustomers(
     },
     staleTime: 1000 * 30,
   });
+}
+
+export function useCustomerDispositions(enabled = true) {
+  return useQuery({
+    queryKey: ['customer-dispositions'],
+    enabled,
+    queryFn: async () => {
+      if (!isConfigured) return [] as CustomerDisposition[];
+      const { data, error } = await supabase
+        .from('customer_dispositions')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) {
+        return [] as CustomerDisposition[];
+      }
+      return (data ?? []) as CustomerDisposition[];
+    },
+    staleTime: 1000 * 30,
+  });
+}
+
+export function buildDispositionMemberships(
+  customers: Customer[],
+  rows: CustomerDisposition[]
+): {
+  customersByDisposition: Record<CallDisposition, Set<string>>;
+  dispositionsByCustomer: Map<string, CallDisposition[]>;
+} {
+  const customersByDisposition = {} as Record<CallDisposition, Set<string>>;
+  for (const d of ALL_CALL_DISPOSITIONS) {
+    customersByDisposition[d] = new Set<string>();
+  }
+  const dispositionsByCustomer = new Map<string, CallDisposition[]>();
+
+  const addMembership = (customerId: string, disp: CallDisposition) => {
+    if (!customersByDisposition[disp]) return;
+    customersByDisposition[disp].add(customerId);
+    const list = dispositionsByCustomer.get(customerId) || [];
+    if (!list.includes(disp)) {
+      list.push(disp);
+      dispositionsByCustomer.set(customerId, list);
+    }
+  };
+
+  for (const row of rows) {
+    addMembership(row.customer_id, row.disposition);
+  }
+
+  for (const c of customers) {
+    if (Array.isArray(c.last_dispositions)) {
+      for (const d of c.last_dispositions) {
+        addMembership(c.id, d);
+      }
+    } else if (c.last_disposition) {
+      for (const part of String(c.last_disposition).split('+')) {
+        const clean = part.trim() as CallDisposition;
+        if (ALL_CALL_DISPOSITIONS.includes(clean)) {
+          addMembership(c.id, clean);
+        }
+      }
+    }
+  }
+
+  return { customersByDisposition, dispositionsByCustomer };
 }
 
 export function useCustomer(id: string | null) {

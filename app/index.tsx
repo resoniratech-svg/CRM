@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { View, Text, ActivityIndicator, Platform, Pressable, Image } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '@/features/auth/AuthContext';
 import LoginScreen from './(auth)/login';
 import { ResponsiveShell, ActiveNavTab } from '@/components/layout/ResponsiveShell';
@@ -24,7 +24,7 @@ import {
   useDialerListener,
 } from '@/features/calling/useCallRequest';
 import { useActiveDialerDevice, useCompanionHeartbeat } from '@/features/calling/useDevicePresence';
-import { Customer, CustomerStatus } from '@/lib/supabase/types';
+import { Customer, CustomerStatus, CallDisposition, CallTrackingMetadata } from '@/lib/supabase/types';
 import { useToast } from '@/components/ui/Toast';
 import {
   isMobileClient,
@@ -50,17 +50,28 @@ export default function IndexPage() {
   const { user, profile, isLoading } = useAuth();
   const { showToast } = useToast();
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<ActiveNavTab>('dashboard');
+  const params = useLocalSearchParams<{ customerId?: string }>();
+  const [activeTab, setActiveTab] = useState<ActiveNavTab>(params.customerId ? 'customers' : 'dashboard');
   const [customerStatusFilter, setCustomerStatusFilter] = useState<CustomerStatus | ''>('');
+  const [customerDispositionFilter, setCustomerDispositionFilter] = useState<CallDisposition | ''>('');
   const [newCustomerModal, setNewCustomerModal] = useState(false);
   const [importModal, setImportModal] = useState(false);
+
+  useEffect(() => {
+    if (params.customerId) {
+      setActiveTab('customers');
+    }
+  }, [params.customerId]);
 
   // Calling flow state
   const [callingCustomer, setCallingCustomer] = useState<Customer | null>(null);
   const [activeCallRequestId, setActiveCallRequestId] = useState<string | null>(null);
   const [showActiveCall, setShowActiveCall] = useState(false);
   const [showDisposition, setShowDisposition] = useState(false);
-  const [callDuration, setCallDuration] = useState(0);
+  const [callTracking, setCallTracking] = useState<CallTrackingMetadata>({
+    connectedDurationSeconds: 0,
+    trackingSource: 'desktop_fallback',
+  });
 
   // Live active dialer device + 40s online check
   const { data: activeDevice } = useActiveDialerDevice(profile?.id || null, true);
@@ -211,8 +222,9 @@ export default function IndexPage() {
       case 'dashboard':
         return (
           <DashboardView
-            onNavigateCustomers={(statusFilter) => {
+            onNavigateCustomers={(statusFilter, dispositionFilter) => {
               setCustomerStatusFilter(statusFilter ?? '');
+              setCustomerDispositionFilter(dispositionFilter ?? '');
               setActiveTab('customers');
             }}
             onNavigateDialer={() => setActiveTab('dialer')}
@@ -228,6 +240,8 @@ export default function IndexPage() {
             showImportModalProp={importModal}
             onImportModalClosed={() => setImportModal(false)}
             initialStatusFilter={customerStatusFilter}
+            initialDispositionFilter={customerDispositionFilter}
+            initialCustomerId={params.customerId || null}
             onCallRequest={handleCallRequest}
           />
         );
@@ -317,14 +331,17 @@ export default function IndexPage() {
           activeDeviceName={activeDevice?.device_name || 'No Phone Paired'}
           isDeviceOnline={deviceOnline}
           onRetry={() => handleCallRequest(callingCustomer)}
-          onEndCall={(durationSecs) => {
+          onEndCall={(tracking) => {
             markStatus('ended', {
-              ended_at: new Date().toISOString(),
-              duration_seconds: durationSecs,
+              ended_at: tracking.endedAt || new Date().toISOString(),
+              connected_at: tracking.connectedAt || undefined,
+              duration_seconds: tracking.connectedDurationSeconds,
+              total_duration_seconds: tracking.totalDurationSeconds ?? undefined,
+              duration_source: tracking.trackingSource,
             }).catch(() => {});
           }}
-          onDispose={(durationSecs) => {
-            setCallDuration(durationSecs);
+          onDispose={(tracking) => {
+            setCallTracking(tracking);
             setShowActiveCall(false);
             setShowDisposition(true);
           }}
@@ -343,7 +360,7 @@ export default function IndexPage() {
           visible={showDisposition}
           customer={callingCustomer}
           agentId={profile.id}
-          durationSeconds={callDuration}
+          trackingMeta={callTracking}
           onComplete={() => {
             setShowDisposition(false);
             setCallingCustomer(null);

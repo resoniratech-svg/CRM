@@ -25,6 +25,7 @@ let lastDialTimestampMs = 0;
 export interface AndroidPermissionsStatus {
   callPhone: boolean;
   readPhoneState: boolean;
+  readCallLog?: boolean;
   postNotifications: boolean;
   batteryOptimizationIgnored: boolean;
   overlayAllowed: boolean;
@@ -207,16 +208,20 @@ export async function checkAndroidPermissions(): Promise<AndroidPermissionsStatu
 export async function requestAndroidRuntimePermissions(): Promise<{
   callPhone: boolean;
   readPhoneState: boolean;
+  readCallLog: boolean;
   postNotifications: boolean;
 }> {
   if (Platform.OS !== 'android') {
-    return { callPhone: false, readPhoneState: false, postNotifications: false };
+    return { callPhone: false, readPhoneState: false, readCallLog: false, postNotifications: false };
   }
 
   const perms: any[] = [
     PermissionsAndroid.PERMISSIONS.CALL_PHONE,
     PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
   ];
+  if (PermissionsAndroid.PERMISSIONS.READ_CALL_LOG) {
+    perms.push(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG);
+  }
   if (Number(Platform.Version) >= 33 && PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS) {
     perms.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
   }
@@ -226,13 +231,16 @@ export async function requestAndroidRuntimePermissions(): Promise<{
     return {
       callPhone: results[PermissionsAndroid.PERMISSIONS.CALL_PHONE] === PermissionsAndroid.RESULTS.GRANTED,
       readPhoneState: results[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] === PermissionsAndroid.RESULTS.GRANTED,
+      readCallLog:
+        !PermissionsAndroid.PERMISSIONS.READ_CALL_LOG ||
+        results[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] === PermissionsAndroid.RESULTS.GRANTED,
       postNotifications:
         Number(Platform.Version) < 33 ||
         results[PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS] === PermissionsAndroid.RESULTS.GRANTED,
     };
   } catch (err) {
     debugCallingWarn('nativeDialer.requestPermissions', 'Failed:', err);
-    return { callPhone: false, readPhoneState: false, postNotifications: false };
+    return { callPhone: false, readPhoneState: false, readCallLog: false, postNotifications: false };
   }
 }
 
@@ -310,6 +318,31 @@ export async function stopNativeCallStateListener(): Promise<boolean> {
     return await NativeModules.DirectCall.stopCallStateListener();
   } catch {
     return false;
+  }
+}
+
+export async function getRecentOutgoingCallDuration(
+  phoneNumber: string,
+  startedAtMs: number
+): Promise<{ found: boolean; durationSeconds: number; callDateMs?: number }> {
+  if (
+    Platform.OS !== 'android' ||
+    typeof NativeModules?.DirectCall?.getRecentOutgoingCallDuration !== 'function'
+  ) {
+    return { found: false, durationSeconds: -1 };
+  }
+  try {
+    const res = await NativeModules.DirectCall.getRecentOutgoingCallDuration(phoneNumber, startedAtMs);
+    if (res && res.found) {
+      return {
+        found: true,
+        durationSeconds: Math.max(0, Number(res.durationSeconds) || 0),
+        callDateMs: Number(res.callDateMs) || undefined,
+      };
+    }
+    return { found: false, durationSeconds: -1 };
+  } catch {
+    return { found: false, durationSeconds: -1 };
   }
 }
 

@@ -53,6 +53,21 @@ export type CallRequestStatus =
 
 export type DevicePlatform = 'android' | 'ios' | 'web';
 
+export type CallbackReminderStatus = 'scheduled' | 'completed' | 'cancelled';
+export type CallbackEmailStatus = 'pending' | 'processing' | 'retry' | 'sent' | 'failed' | 'cancelled';
+export type EmailEventType = 'call_summary' | 'callback_reminder';
+export type CallTrackingSource = 'android_call_log' | 'telephony_offhook' | 'desktop_fallback';
+
+export interface CallTrackingMetadata {
+  callRequestId?: string | null;
+  initiatedAt?: string | null;
+  connectedAt?: string | null;
+  endedAt?: string | null;
+  connectedDurationSeconds: number;
+  totalDurationSeconds?: number | null;
+  trackingSource: CallTrackingSource;
+}
+
 export interface Profile {
   id: string;
   email: string;
@@ -95,6 +110,7 @@ export interface Customer {
   remarks?: string | null;
   next_follow_up_at?: string | null;
   last_disposition?: CallDisposition | string | null;
+  last_dispositions?: CallDisposition[];
   last_called_at?: string | null;
   assigned_agent_id?: string | null;
   import_batch_id?: string | null;
@@ -107,6 +123,37 @@ export interface Customer {
   calls?: Call[];
   plans?: CustomerPlan[];
   import_batch?: ImportBatch | null;
+  customer_dispositions?: CustomerDisposition[];
+}
+
+export interface CustomerDisposition {
+  id: string;
+  customer_id: string;
+  call_id: string;
+  disposition: CallDisposition;
+  created_at: string;
+}
+
+export interface EmailEvent {
+  id: string;
+  event_type: EmailEventType;
+  call_id?: string | null;
+  reminder_id?: string | null;
+  customer_id: string;
+  agent_id?: string | null;
+  scheduled_for: string;
+  status: CallbackEmailStatus;
+  sender_email: string;
+  primary_recipient: string;
+  cc_recipient: string;
+  payload: Record<string, any>;
+  attempt_count: number;
+  max_attempts: number;
+  last_error?: string | null;
+  gmail_message_id?: string | null;
+  sent_at?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Requirement {
@@ -126,8 +173,16 @@ export interface Call {
   customer_id: string;
   agent_id: string;
   disposition: CallDisposition;
+  dispositions?: CallDisposition[];
   notes?: string | null;
   duration_seconds: number;
+  connected_duration_seconds?: number;
+  total_duration_seconds?: number | null;
+  initiated_at?: string | null;
+  connected_at?: string | null;
+  ended_at?: string | null;
+  tracking_source?: CallTrackingSource | string | null;
+  call_request_id?: string | null;
   follow_up_at?: string | null;
   created_at: string;
   // Joined fields
@@ -185,6 +240,8 @@ export interface CallRequest {
   connected_at?: string | null;
   ended_at?: string | null;
   duration_seconds?: number | null;
+  total_duration_seconds?: number | null;
+  duration_source?: CallTrackingSource | string | null;
   dial_started_at?: string | null;
   completed_at?: string | null;
   is_test?: boolean;
@@ -207,6 +264,45 @@ export interface Device {
   is_active: boolean;
   last_seen_at: string;
   registered_at: string;
+}
+
+export interface CallbackReminder {
+  id: string;
+  customer_id: string;
+  call_id?: string | null;
+  agent_id: string;
+  callback_at: string;
+  reminder_at: string;
+  notes?: string | null;
+  previous_disposition?: string | null;
+  status: CallbackReminderStatus;
+  email_status: CallbackEmailStatus;
+  sender_email: string;
+  primary_recipient: string;
+  cc_recipient: string;
+  attempt_count: number;
+  max_attempts: number;
+  last_error?: string | null;
+  sent_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CallbackEmailLog {
+  id: string;
+  reminder_id: string;
+  customer_id?: string | null;
+  sender_email: string;
+  primary_recipient: string;
+  cc_recipient: string;
+  customer_name: string;
+  callback_at: string;
+  scheduled_email_at: string;
+  sent_at?: string | null;
+  delivery_status: 'sent' | 'retry' | 'failed' | 'skipped';
+  gmail_message_id?: string | null;
+  error_message?: string | null;
+  created_at: string;
 }
 
 export interface Database {

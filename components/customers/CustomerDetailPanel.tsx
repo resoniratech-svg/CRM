@@ -10,7 +10,9 @@ import {
   Sparkles, List, Clock, AlertCircle, MessageSquare, Calendar,
   Edit2, Trash2
 } from 'lucide-react-native';
-import { Customer } from '@/lib/supabase/types';
+import { useQuery } from '@tanstack/react-query';
+import { Customer, CallbackReminder } from '@/lib/supabase/types';
+import { supabase, isConfigured } from '@/lib/supabase/client';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -62,6 +64,22 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
   const { data: plans = [], isLoading: plansLoading } = useCustomerPlans(customer.id);
   const { data: updates = [], isLoading: updatesLoading } = useCustomerUpdates(customer.id);
   const addNote = useAddNote();
+
+  const { data: latestReminder } = useQuery({
+    queryKey: ['callback-reminders', 'customer', customer.id],
+    enabled: !!customer.next_follow_up_at && isConfigured,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('callback_reminders')
+        .select('id,email_status,status,reminder_at,sent_at')
+        .eq('customer_id', customer.id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) return null;
+      return data as Pick<CallbackReminder, 'id' | 'email_status' | 'status' | 'reminder_at' | 'sent_at'> | null;
+    },
+  });
 
   const TABS: { id: DetailTab; label: string; icon: any }[] = [
     { id: 'overview', label: 'Overview', icon: User },
@@ -157,9 +175,24 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
             </View>
           )}
           {customer.next_follow_up_at && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <Clock size={13} color="#f59e0b" />
               <Text style={{ fontSize: 13, color: '#fbbf24' }}>Follow-up: {formatDate(customer.next_follow_up_at)}</Text>
+              {latestReminder && (
+                <Badge
+                  label={`Email: ${latestReminder.email_status}`}
+                  variant={
+                    latestReminder.email_status === 'sent'
+                      ? 'success'
+                      : latestReminder.email_status === 'failed'
+                      ? 'danger'
+                      : latestReminder.email_status === 'cancelled'
+                      ? 'neutral'
+                      : 'warning'
+                  }
+                  size="sm"
+                />
+              )}
             </View>
           )}
         </View>
@@ -308,34 +341,61 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
                 </Text>
               </View>
             )}
-            {calls.map((call) => (
+            {calls.map((call) => {
+              const callDisps =
+                Array.isArray(call.dispositions) && call.dispositions.length > 0
+                  ? call.dispositions
+                  : [call.disposition];
+              return (
               <Card key={call.id} style={{ gap: 10 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <View style={{
-                      width: 8, height: 8, borderRadius: 4,
-                      backgroundColor: DISPOSITION_COLORS[call.disposition] || '#64748b'
-                    }} />
-                    <Text style={{ fontSize: 14, fontWeight: '700', color: '#f8fafc' }}>
-                      {call.disposition}
-                    </Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                    {callDisps.map((disp) => (
+                      <View
+                        key={disp}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          backgroundColor: '#1e293b',
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: `${DISPOSITION_COLORS[disp] || '#64748b'}55`,
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: 3.5,
+                            backgroundColor: DISPOSITION_COLORS[disp] || '#64748b',
+                          }}
+                        />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#f8fafc' }}>
+                          {disp}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
                   <Text style={{ fontSize: 12, color: '#475569' }}>
-                    {formatDate(call.created_at)}
+                    {formatDate(call.ended_at || call.created_at)}
                   </Text>
                 </View>
                 {call.notes && (
                   <Text style={{ fontSize: 13, color: '#94a3b8', lineHeight: 20 }}>{call.notes}</Text>
                 )}
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <Text style={{ fontSize: 12, color: '#64748b' }}>
-                    Duration: <Text style={{ color: '#94a3b8' }}>{formatDuration(call.duration_seconds)}</Text>
+                    Connected: <Text style={{ color: '#94a3b8' }}>{formatDuration(call.connected_duration_seconds ?? call.duration_seconds)}</Text>
+                    {typeof call.total_duration_seconds === 'number' ? ` · Total: ${formatDuration(call.total_duration_seconds)}` : ''}
                   </Text>
                   {call.follow_up_at && (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       <Calendar size={12} color="#f59e0b" />
                       <Text style={{ fontSize: 12, color: '#fbbf24' }}>
-                        Follow-up: {formatDate(call.follow_up_at)}
+                        Callback: {formatDate(call.follow_up_at)}
                       </Text>
                     </View>
                   )}
@@ -346,7 +406,8 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
                   </Text>
                 )}
               </Card>
-            ))}
+              );
+            })}
           </View>
         )}
 

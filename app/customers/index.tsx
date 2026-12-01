@@ -12,7 +12,15 @@ import {
   FileSpreadsheet, History, RotateCcw, UploadCloud, CheckCircle2
 } from 'lucide-react-native';
 import { useAuth } from '@/features/auth/AuthContext';
-import { useCustomers, useDeleteCustomer, useImportBatches, CustomerFilters } from '@/features/customers/useCustomers';
+import {
+  useCustomers,
+  useDeleteCustomer,
+  useImportBatches,
+  useCustomerDispositions,
+  buildDispositionMemberships,
+  ALL_CALL_DISPOSITIONS,
+  CustomerFilters,
+} from '@/features/customers/useCustomers';
 import { CustomerCard } from '@/components/customers/CustomerCard';
 import { CustomerDetailPanel } from '@/components/customers/CustomerDetailPanel';
 import { CustomerFormModal } from '@/components/customers/CustomerFormModal';
@@ -23,7 +31,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { CustomerListSkeleton } from '@/components/ui/Skeleton';
-import { Customer, CustomerStatus } from '@/lib/supabase/types';
+import { Customer, CustomerStatus, CallDisposition } from '@/lib/supabase/types';
 
 const STATUS_FILTERS: (CustomerStatus | '')[] = ['', 'New', 'Interested', 'Follow-up', 'Converted', 'Lost', 'Contacted'];
 const STATUS_LABELS: Record<string, string> = {
@@ -42,6 +50,8 @@ interface Props {
   showImportModalProp?: boolean;
   onImportModalClosed?: () => void;
   initialStatusFilter?: CustomerStatus | '';
+  initialDispositionFilter?: CallDisposition | '';
+  initialCustomerId?: string | null;
   onCallRequest?: (customer: Customer) => void;
 }
 
@@ -51,6 +61,8 @@ export default function CustomersScreen({
   showImportModalProp,
   onImportModalClosed,
   initialStatusFilter,
+  initialDispositionFilter,
+  initialCustomerId,
   onCallRequest,
 }: Props) {
   const { profile, isAdmin } = useAuth();
@@ -62,6 +74,7 @@ export default function CustomersScreen({
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<CustomerStatus | ''>('');
+  const [dispositionFilter, setDispositionFilter] = useState<CallDisposition | ''>('');
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -126,27 +139,53 @@ export default function CustomersScreen({
     if (showImportModalProp) setShowImportModal(true);
   }, [showImportModalProp]);
 
-  // Sync requested initial filter (e.g. clicking Interested on Dashboard)
+  // Sync requested initial filter (e.g. clicking Interested or Disposition List on Dashboard)
   useEffect(() => {
     if (initialStatusFilter !== undefined) {
       setStatusFilter(initialStatusFilter);
     }
   }, [initialStatusFilter]);
 
+  useEffect(() => {
+    if (initialDispositionFilter !== undefined) {
+      setDispositionFilter(initialDispositionFilter);
+    }
+  }, [initialDispositionFilter]);
+
   const filters: CustomerFilters = { search: debouncedSearch, status: statusFilter };
-  const { data: customers = [], isLoading, error, refetch } = useCustomers(filters, profile?.id || '', isAdmin);
+  const { data: rawCustomers = [], isLoading, error, refetch } = useCustomers(filters, profile?.id || '', isAdmin);
+  const { data: allCustomerDispositions = [] } = useCustomerDispositions(Boolean(profile));
+
+  const { customersByDisposition, dispositionsByCustomer } = React.useMemo(
+    () => buildDispositionMemberships(rawCustomers, allCustomerDispositions),
+    [rawCustomers, allCustomerDispositions]
+  );
+
+  const customers = React.useMemo(() => {
+    if (!dispositionFilter) return rawCustomers;
+    const memberIds = customersByDisposition[dispositionFilter];
+    return rawCustomers.filter((c) => memberIds?.has(c.id));
+  }, [rawCustomers, dispositionFilter, customersByDisposition]);
 
   const liveSelectedCustomer = React.useMemo(() => {
     if (!selectedCustomer) return null;
     return customers.find((c) => c.id === selectedCustomer.id) || selectedCustomer;
   }, [customers, selectedCustomer]);
 
-  // Auto-select first on desktop
+  // Auto-select requested customer (from email deep-link) or first on desktop
   useEffect(() => {
-    if (isDesktop && customers.length > 0 && !selectedCustomer) {
+    if (customers.length === 0) return;
+    if (initialCustomerId) {
+      const target = customers.find((c) => c.id === initialCustomerId);
+      if (target) {
+        setSelectedCustomer(target);
+        return;
+      }
+    }
+    if (isDesktop && !selectedCustomer) {
       setSelectedCustomer(customers[0]);
     }
-  }, [customers, isDesktop]);
+  }, [customers, isDesktop, initialCustomerId]);
 
   // Desktop keyboard shortcuts
   useEffect(() => {
@@ -297,6 +336,53 @@ export default function CustomersScreen({
               </Pressable>
             ))}
           </View>
+
+          {/* Call Outcome Lists (Normalized Multi-Select Memberships) */}
+          <View style={{ gap: 5 }}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
+              Call Outcome Lists
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              <Pressable
+                onPress={() => setDispositionFilter('')}
+                style={{
+                  paddingVertical: 4,
+                  paddingHorizontal: 9,
+                  borderRadius: 999,
+                  backgroundColor: dispositionFilter === '' ? '#38bdf8' : '#1e293b',
+                  borderWidth: 1,
+                  borderColor: dispositionFilter === '' ? '#38bdf8' : '#334155',
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '600', color: dispositionFilter === '' ? '#0f172a' : '#94a3b8' }}>
+                  All Lists
+                </Text>
+              </Pressable>
+              {ALL_CALL_DISPOSITIONS.map((d) => {
+                const count = customersByDisposition[d]?.size || 0;
+                const active = dispositionFilter === d;
+                const label = d === 'Call Back Later' ? `Follow-ups / Call Back Later (${count})` : `${d} (${count})`;
+                return (
+                  <Pressable
+                    key={d}
+                    onPress={() => setDispositionFilter(active ? '' : d)}
+                    style={{
+                      paddingVertical: 4,
+                      paddingHorizontal: 9,
+                      borderRadius: 999,
+                      backgroundColor: active ? '#0d9488' : '#0f172a',
+                      borderWidth: 1,
+                      borderColor: active ? '#2dd4bf' : '#334155',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: active ? '#ffffff' : '#cbd5e1' }}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
         </View>
       ) : (
         <View style={{ padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#1e293b' }}>
@@ -437,6 +523,7 @@ export default function CustomersScreen({
           renderItem={({ item }) => (
             <CustomerCard
               customer={item}
+              dispositions={dispositionsByCustomer.get(item.id) || []}
               selected={selectedCustomer?.id === item.id}
               onPress={() => handleSelectCustomer(item)}
             />

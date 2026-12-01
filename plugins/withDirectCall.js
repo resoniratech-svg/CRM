@@ -38,9 +38,13 @@ object DirectCallConfigStore {
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
   fun nowIso(): String {
+    return formatIso(System.currentTimeMillis())
+  }
+
+  fun formatIso(ms: Long): String {
     val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
     sdf.timeZone = TimeZone.getTimeZone("UTC")
-    return sdf.format(Date())
+    return sdf.format(Date(ms))
   }
 
   fun saveSyncConfig(ctx: Context, map: Map<String, Any?>) {
@@ -126,13 +130,15 @@ object DirectCallConfigStore {
   }
 
   fun getActiveTrackedCallId(ctx: Context): String = prefs(ctx).getString("active_tracked_call_id", "") ?: ""
+  fun getActiveTrackedPhone(ctx: Context): String = prefs(ctx).getString("active_tracked_phone", "") ?: ""
   fun getActiveTrackedStartMs(ctx: Context): Long = prefs(ctx).getLong("active_tracked_start_ms", 0L)
   fun isActiveTrackedOffhook(ctx: Context): Boolean = prefs(ctx).getBoolean("active_tracked_offhook", false)
   fun getActiveTrackedConnectedMs(ctx: Context): Long = prefs(ctx).getLong("active_tracked_connected_ms", 0L)
 
-  fun setActiveTrackedCall(ctx: Context, callId: String) {
+  fun setActiveTrackedCall(ctx: Context, callId: String, phone: String = "") {
     prefs(ctx).edit()
       .putString("active_tracked_call_id", callId)
+      .putString("active_tracked_phone", phone)
       .putLong("active_tracked_start_ms", System.currentTimeMillis())
       .putBoolean("active_tracked_offhook", false)
       .putLong("active_tracked_connected_ms", 0L)
@@ -149,6 +155,7 @@ object DirectCallConfigStore {
   fun clearActiveTrackedCall(ctx: Context) {
     prefs(ctx).edit()
       .remove("active_tracked_call_id")
+      .remove("active_tracked_phone")
       .remove("active_tracked_start_ms")
       .remove("active_tracked_offhook")
       .remove("active_tracked_connected_ms")
@@ -253,6 +260,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CallLog
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import androidx.core.app.NotificationCompat
@@ -559,7 +567,7 @@ object DirectCallBackgroundProcessor {
     val simSlot = DirectCallConfigStore.getSelectedSimSlot(ctx)
     val (dialOk, dialErr) = dialImmediateSystem(ctx, normalized, simSlot)
     if (dialOk) {
-      DirectCallConfigStore.setActiveTrackedCall(ctx, reqId)
+      DirectCallConfigStore.setActiveTrackedCall(ctx, reqId, normalized)
       DirectCallConfigStore.setLastSuccessfulDial(ctx, "\$normalized via \$source at \${DirectCallConfigStore.nowIso()}")
       DirectCallConfigStore.setLastBgError(ctx, null)
     } else {
@@ -572,6 +580,61 @@ object DirectCallBackgroundProcessor {
         JSONObject().put("status", "pending").put("failure_reason", "\$msg — tap Call Now notification")
       )
       postCallNowNotification(ctx, reqId, customerLabel, normalized)
+    }
+  }
+
+  data class CallLogDurationResult(
+    val found: Boolean,
+    val durationSeconds: Int,
+    val callDateMs: Long
+  )
+
+  @SuppressLint("MissingPermission")
+  fun queryRecentOutgoingCallLogDuration(
+    ctx: Context,
+    phoneNumber: String,
+    startedAtMs: Long
+  ): CallLogDurationResult? {
+    val hasPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+    if (!hasPerm) return null
+
+    val targetDigits = phoneNumber.replace(Regex("\\\\D"), "").takeLast(10)
+    val minTimestamp = if (startedAtMs > 0L) startedAtMs - 15000L else System.currentTimeMillis() - 300000L
+
+    return try {
+      val projection = arrayOf(
+        CallLog.Calls.NUMBER,
+        CallLog.Calls.TYPE,
+        CallLog.Calls.DATE,
+        CallLog.Calls.DURATION
+      )
+      ctx.contentResolver.query(
+        CallLog.Calls.CONTENT_URI,
+        projection,
+        "\${CallLog.Calls.DATE} >= ?",
+        arrayOf(minTimestamp.toString()),
+        "\${CallLog.Calls.DATE} DESC"
+      )?.use { cursor ->
+        val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+        val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+        val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+        val durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
+        var scanned = 0
+        while (cursor.moveToNext() && scanned < 8) {
+          scanned += 1
+          val type = if (typeIdx >= 0) cursor.getInt(typeIdx) else -1
+          if (type != CallLog.Calls.OUTGOING_TYPE) continue
+          val num = if (numIdx >= 0) (cursor.getString(numIdx) ?: "") else ""
+          val digits = num.replace(Regex("\\\\D"), "").takeLast(10)
+          if (targetDigits.isNotEmpty() && digits.isNotEmpty() && digits != targetDigits) continue
+          val dur = if (durIdx >= 0) cursor.getInt(durIdx).coerceAtLeast(0) else 0
+          val dt = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+          return CallLogDurationResult(found = true, durationSeconds = dur, callDateMs = dt)
+        }
+        null
+      }
+    } catch (_: Exception) {
+      null
     }
   }
 
@@ -862,22 +925,54 @@ class DialerForegroundService : Service() {
     } else if (state == TelephonyManager.CALL_STATE_IDLE) {
       val sawOffhook = DirectCallConfigStore.isActiveTrackedOffhook(applicationContext)
       val startedAt = DirectCallConfigStore.getActiveTrackedStartMs(applicationContext)
-      if (!sawOffhook && System.currentTimeMillis() - startedAt < 2500L) return
+      val endedAt = System.currentTimeMillis()
+      if (!sawOffhook && endedAt - startedAt < 2500L) return
 
+      val activePhone = DirectCallConfigStore.getActiveTrackedPhone(applicationContext)
       val connectedAt = DirectCallConfigStore.getActiveTrackedConnectedMs(applicationContext)
-      val durationSec = if (connectedAt > 0L) Math.max(1, Math.round((System.currentTimeMillis() - connectedAt) / 1000.0).toInt()) else 0
       DirectCallConfigStore.clearActiveTrackedCall(applicationContext)
-      val nowIso = DirectCallConfigStore.nowIso()
+      val nowIso = DirectCallConfigStore.formatIso(endedAt)
+      val totalDurationSec = if (startedAt > 0L) Math.max(0, Math.round((endedAt - startedAt) / 1000.0).toInt()) else 0
+
       exec.execute {
+        try { Thread.sleep(750L) } catch (_: InterruptedException) {}
+
+        val callLog = if (activePhone.isNotEmpty()) {
+          DirectCallBackgroundProcessor.queryRecentOutgoingCallLogDuration(applicationContext, activePhone, startedAt)
+        } else null
+
+        val durationSec: Int
+        val durationSource: String
+        val connectedAtIso: String?
+
+        if (callLog != null && callLog.found) {
+          durationSec = callLog.durationSeconds
+          durationSource = "android_call_log"
+          connectedAtIso = if (durationSec > 0) DirectCallConfigStore.formatIso(endedAt - durationSec * 1000L) else null
+        } else {
+          durationSec = if (connectedAt > 0L) Math.max(1, Math.round((endedAt - connectedAt) / 1000.0).toInt()) else 0
+          durationSource = "telephony_offhook"
+          connectedAtIso = if (connectedAt > 0L) DirectCallConfigStore.formatIso(connectedAt) else null
+        }
+
+        val patch = JSONObject()
+          .put("status", "ended")
+          .put("ended_at", nowIso)
+          .put("completed_at", nowIso)
+          .put("duration_seconds", durationSec)
+          .put("total_duration_seconds", totalDurationSec)
+          .put("duration_source", durationSource)
+        if (connectedAtIso != null) {
+          patch.put("connected_at", connectedAtIso)
+        } else if (durationSource == "android_call_log") {
+          patch.put("connected_at", JSONObject.NULL)
+        }
+
         DirectCallBackgroundProcessor.supabaseRequest(
           applicationContext,
           "call_requests?id=eq.\$activeId",
           "PATCH",
-          JSONObject()
-            .put("status", "ended")
-            .put("ended_at", nowIso)
-            .put("completed_at", nowIso)
-            .put("duration_seconds", durationSec)
+          patch
         )
       }
     }
@@ -1006,7 +1101,7 @@ class DialerNotificationActionReceiver : BroadcastReceiver() {
           val (ok, _) = DirectCallBackgroundProcessor.dialImmediateSystem(context, phone, simSlot)
           if (ok && callRequestId.isNotEmpty()) {
             val now = DirectCallConfigStore.nowIso()
-            DirectCallConfigStore.setActiveTrackedCall(context, callRequestId)
+            DirectCallConfigStore.setActiveTrackedCall(context, callRequestId, phone)
             DirectCallBackgroundProcessor.supabaseRequest(
               context,
               "call_requests?id=eq.\$callRequestId",
@@ -1274,10 +1369,42 @@ class DirectCallModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun getRecentOutgoingCallDuration(phoneNumber: String, startedAtMs: Double, promise: Promise) {
+    ioExecutor.execute {
+      try {
+        try { Thread.sleep(750L) } catch (_: InterruptedException) {}
+        val res = DirectCallBackgroundProcessor.queryRecentOutgoingCallLogDuration(
+          reactContext,
+          phoneNumber,
+          startedAtMs.toLong()
+        )
+        if (res != null && res.found) {
+          promise.resolve(Arguments.createMap().apply {
+            putBoolean("found", true)
+            putInt("durationSeconds", res.durationSeconds)
+            putDouble("callDateMs", res.callDateMs.toDouble())
+          })
+        } else {
+          promise.resolve(Arguments.createMap().apply {
+            putBoolean("found", false)
+            putInt("durationSeconds", -1)
+          })
+        }
+      } catch (_: Exception) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("found", false)
+          putInt("durationSeconds", -1)
+        })
+      }
+    }
+  }
+
+  @ReactMethod
   fun checkPermissions(promise: Promise) {
     try {
       val callPhone = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
       val readPhoneState = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+      val readCallLog = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
       val postNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.checkSelfPermission(reactContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
       } else true
@@ -1292,6 +1419,7 @@ class DirectCallModule(private val reactContext: ReactApplicationContext) :
       promise.resolve(Arguments.createMap().apply {
         putBoolean("callPhone", callPhone)
         putBoolean("readPhoneState", readPhoneState)
+        putBoolean("readCallLog", readCallLog)
         putBoolean("postNotifications", postNotifications)
         putBoolean("batteryOptimizationIgnored", batteryOptimizationIgnored)
         putBoolean("overlayAllowed", overlayAllowed)
@@ -1504,6 +1632,7 @@ function withDirectCallManifest(config) {
     const permissions = [
       'android.permission.CALL_PHONE',
       'android.permission.READ_PHONE_STATE',
+      'android.permission.READ_CALL_LOG',
       'android.permission.POST_NOTIFICATIONS',
       'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
       'android.permission.SYSTEM_ALERT_WINDOW',

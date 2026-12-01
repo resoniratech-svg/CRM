@@ -1,35 +1,225 @@
 // ==============================================================================
-// Resonira CRM: Mandatory Disposition Modal (Desktop & Mobile)
-// Maps:
-//   Interested      -> status 'Interested' (+ next_follow_up_at if picked)
-//   Call Back Later -> status 'Follow-up'  (next_follow_up_at required)
-//   Converted       -> status 'Converted'
-//   Not Interested  -> status 'Lost'
-// Always records last_disposition + last_called_at and checks BOTH DB writes.
+// Resonira CRM: Upgraded Log Call Disposition Modal (Desktop & Mobile)
+// - Multi-select call dispositions (all 9 outcomes, never overwrites each other)
+// - Read-only automatic Call Date, Call Time, Connected Duration & Total Duration
+// - Dedicated Callback Date & Callback Time fields (shown & required for Call Back Later)
+// - Atomic PostgreSQL transaction via log_call_disposition_tx RPC
+// - Triggers immediate Call Summary email + 10-min Callback Reminder event
 // ==============================================================================
 
-import React, { useState, useEffect } from 'react';
-import { View, Text, Pressable, TextInput, ScrollView } from 'react-native';
-import { PhoneCall, Calendar, Clock, AlertCircle } from 'lucide-react-native';
-import { Customer, CallDisposition, CustomerStatus } from '@/lib/supabase/types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { View, Text, Pressable, TextInput, ScrollView, Platform, useWindowDimensions } from 'react-native';
+import { PhoneCall, Calendar, Clock, AlertCircle, Check, Mail } from 'lucide-react-native';
+import {
+  Customer,
+  CallDisposition,
+  CustomerStatus,
+  CallTrackingMetadata,
+} from '@/lib/supabase/types';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { supabase, supabaseRest, isConfigured } from '@/lib/supabase/client';
+import { supabase, isConfigured } from '@/lib/supabase/client';
 import { useToast } from '@/components/ui/Toast';
 import { debugCallingLog, debugCallingWarn, debugCallingError } from '@/lib/calling/telephony';
 
-const DISPOSITIONS: { value: CallDisposition; label: string; color: string }[] = [
-  { value: 'Connected', label: '✅ Connected', color: '#10b981' },
-  { value: 'Interested', label: '⭐ Interested', color: '#14b8a6' },
-  { value: 'Converted', label: '🏆 Converted', color: '#3b82f6' },
-  { value: 'Call Back Later', label: '🔄 Call Back Later', color: '#f59e0b' },
-  { value: 'Not Reachable', label: '📵 Not Reachable', color: '#ef4444' },
-  { value: 'Busy', label: '🔴 Busy', color: '#f97316' },
-  { value: 'No Answer', label: '🔇 No Answer', color: '#94a3b8' },
-  { value: 'Not Interested', label: '❌ Not Interested', color: '#ef4444' },
-  { value: 'Wrong Number', label: '🚫 Wrong Number', color: '#8b5cf6' },
+export const DISPOSITIONS: { value: CallDisposition; label: string; color: string }[] = [
+  { value: 'Connected', label: 'Connected', color: '#10b981' },
+  { value: 'Interested', label: 'Interested', color: '#14b8a6' },
+  { value: 'Converted', label: 'Converted', color: '#3b82f6' },
+  { value: 'Call Back Later', label: 'Call Back Later', color: '#f59e0b' },
+  { value: 'Not Reachable', label: 'Not Reachable', color: '#ef4444' },
+  { value: 'Busy', label: 'Busy', color: '#f97316' },
+  { value: 'No Answer', label: 'No Answer', color: '#94a3b8' },
+  { value: 'Not Interested', label: 'Not Interested', color: '#ef4444' },
+  { value: 'Wrong Number', label: 'Wrong Number', color: '#8b5cf6' },
 ];
+
+export function parseFollowUpDateTime(dateInput: string, timeInput?: string): string {
+  const cleanDate = (dateInput || '').trim();
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = cleanDate.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  const dmyMatch = cleanDate.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (dmyMatch) {
+    day = Number(dmyMatch[1]);
+    month = Number(dmyMatch[2]);
+    year = Number(dmyMatch[3]);
+  } else {
+    throw new Error('Invalid Callback Date. Use DD/MM/YYYY (e.g. 02/12/2026) or YYYY-MM-DD.');
+  }
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    throw new Error('Invalid Callback calendar date.');
+  }
+
+  let hours = 9;
+  let minutes = 0;
+  const cleanTime = (timeInput || '').trim().toLowerCase();
+  if (cleanTime) {
+    const tMatch = cleanTime.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i);
+    if (!tMatch) {
+      throw new Error('Invalid Callback Time. Use e.g. 05:00 PM or 17:00.');
+    }
+    hours = Number(tMatch[1]);
+    minutes = tMatch[2] ? Number(tMatch[2]) : 0;
+    const meridiem = tMatch[3]?.toLowerCase();
+    if (meridiem) {
+      if (hours < 1 || hours > 12 || minutes > 59) {
+        throw new Error('Invalid 12-hour Callback Time. Use e.g. 05:00 PM.');
+      }
+      if (meridiem === 'pm' && hours < 12) hours += 12;
+      if (meridiem === 'am' && hours === 12) hours = 0;
+    } else if (hours > 23 || minutes > 59) {
+      throw new Error('Invalid 24-hour Callback Time. Use e.g. 17:00.');
+    }
+  }
+
+  const parsed = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    throw new Error('Invalid Callback calendar date.');
+  }
+  return parsed.toISOString();
+}
+
+export function parseCallbackDateTime(
+  dateInput: string,
+  timeInput: string,
+  options: { requireBoth?: boolean; requireFuture?: boolean } = {}
+): string {
+  const { requireBoth = true, requireFuture = true } = options;
+  const cleanDate = (dateInput || '').trim();
+  const cleanTime = (timeInput || '').trim();
+
+  if (requireBoth && (!cleanDate || !cleanTime)) {
+    throw new Error('Both Callback Date and Callback Time are required when Call Back Later is selected.');
+  }
+  if (!cleanDate) {
+    throw new Error('Callback Date is required.');
+  }
+  if (cleanTime === '') {
+    throw new Error('Callback Time is required.');
+  }
+
+  const iso = parseFollowUpDateTime(cleanDate, cleanTime);
+  if (requireFuture && new Date(iso).getTime() <= Date.now()) {
+    throw new Error('Callback Date and Callback Time must be in the future.');
+  }
+  return iso;
+}
+
+export function validateCallbackFields(
+  dateInput: string,
+  timeInput: string,
+  nowMs = Date.now()
+): {
+  dateError: string | null;
+  timeError: string | null;
+  callbackIso: string | null;
+  reminderIso: string | null;
+} {
+  const cleanDate = (dateInput || '').trim();
+  const cleanTime = (timeInput || '').trim();
+  let dateError: string | null = null;
+  let timeError: string | null = null;
+
+  let parsedDateMidnightMs: number | null = null;
+  if (!cleanDate) {
+    dateError = 'Callback Date is required.';
+  } else {
+    try {
+      const dateOnlyIso = parseFollowUpDateTime(cleanDate, '12:00 pm');
+      const d = new Date(dateOnlyIso);
+      const nowD = new Date(nowMs);
+      const todayMidnight = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate(), 0, 0, 0, 0).getTime();
+      parsedDateMidnightMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+      if (parsedDateMidnightMs < todayMidnight) {
+        dateError = 'Callback Date must be today or a future date.';
+      }
+    } catch (err: any) {
+      dateError = err?.message || 'Enter a valid Callback Date.';
+    }
+  }
+
+  if (!cleanTime) {
+    timeError = 'Callback Time is required.';
+  } else {
+    try {
+      parseFollowUpDateTime('2030-01-01', cleanTime);
+    } catch (err: any) {
+      timeError = err?.message || 'Select a valid Callback Time.';
+    }
+  }
+
+  if (!dateError && !timeError) {
+    try {
+      const callbackIso = parseFollowUpDateTime(cleanDate, cleanTime);
+      const cbMs = new Date(callbackIso).getTime();
+      if (cbMs <= nowMs) {
+        return {
+          dateError: null,
+          timeError: 'Combined Callback Date and Time must be in the future.',
+          callbackIso: null,
+          reminderIso: null,
+        };
+      }
+      const reminderIso = new Date(cbMs - 10 * 60 * 1000).toISOString();
+      return { dateError: null, timeError: null, callbackIso, reminderIso };
+    } catch (err: any) {
+      timeError = err?.message || 'Invalid callback date/time.';
+    }
+  }
+
+  return { dateError, timeError, callbackIso: null, reminderIso: null };
+}
+
+function getTodayLocalYmd(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatFullDateLocal(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export function computeLifecycleStatus(
+  dispositions: CallDisposition[],
+  currentStatus: CustomerStatus | string = 'New'
+): CustomerStatus {
+  if (dispositions.includes('Converted')) return 'Converted';
+  if (
+    dispositions.includes('Not Interested') &&
+    !dispositions.includes('Interested') &&
+    !dispositions.includes('Call Back Later')
+  ) {
+    return 'Lost';
+  }
+  if (dispositions.includes('Interested')) return 'Interested';
+  if (dispositions.includes('Call Back Later')) return 'Follow-up';
+  if (dispositions.includes('Connected') && currentStatus === 'New') return 'Contacted';
+  return (currentStatus as CustomerStatus) || 'New';
+}
 
 export function mapDispositionToCustomerStatus(
   disposition: CallDisposition,
@@ -49,11 +239,51 @@ export function mapDispositionToCustomerStatus(
   }
 }
 
+function formatDurationClock(secs: number): string {
+  const safe = Math.max(0, Math.round(secs || 0));
+  const m = Math.floor(safe / 60).toString().padStart(2, '0');
+  const s = (safe % 60).toString().padStart(2, '0');
+  return `${m}:${s} (${safe}s)`;
+}
+
+function formatLocalDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatLocalTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function getTrackingSourceLabel(source?: CallTrackingMetadata['trackingSource']): string {
+  switch (source) {
+    case 'android_call_log':
+      return 'Android Call Log + Native SIM State (Verified Talk Time)';
+    case 'telephony_offhook':
+      return 'Android Telephony State (OFFHOOK → IDLE; grant Call Log permission for ring vs talk split)';
+    case 'desktop_fallback':
+    default:
+      return 'Desktop / Manual End Fallback (browser cannot inspect OS SIM call state)';
+  }
+}
+
 interface DispositionModalProps {
   visible: boolean;
   customer: Customer;
   agentId: string;
-  durationSeconds: number;
+  trackingMeta?: CallTrackingMetadata;
+  durationSeconds?: number;
   onComplete: () => void;
 }
 
@@ -61,163 +291,187 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
   visible,
   customer,
   agentId,
-  durationSeconds,
+  trackingMeta,
+  durationSeconds = 0,
   onComplete,
 }) => {
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const [disposition, setDisposition] = useState<CallDisposition | null>(null);
+  const { width } = useWindowDimensions();
+  const isDesktopLayout = width >= 640;
+  const scrollViewRef = useRef<ScrollView>(null);
+  const [selectedDispositions, setSelectedDispositions] = useState<CallDisposition[]>([]);
   const [notes, setNotes] = useState('');
-  const [followUpDate, setFollowUpDate] = useState('');
-  const [followUpTime, setFollowUpTime] = useState('');
-  const [duration, setDuration] = useState(durationSeconds);
+  const [callbackDate, setCallbackDate] = useState('');
+  const [callbackTime, setCallbackTime] = useState('');
+  const [openedAtIso, setOpenedAtIso] = useState(() => new Date().toISOString());
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible) {
-      setDuration(durationSeconds);
+      setOpenedAtIso(new Date().toISOString());
       setSubmitError(null);
     }
-  }, [durationSeconds, visible]);
+  }, [visible, trackingMeta?.callRequestId, customer.id]);
 
-  const formatDuration = (secs: number) => {
-    const m = Math.floor(secs / 60).toString().padStart(2, '0');
-    const s = (secs % 60).toString().padStart(2, '0');
-    return `${m}:${s}`;
+  const effectiveTracking: CallTrackingMetadata = useMemo(() => {
+    const connectedDurationSeconds =
+      typeof trackingMeta?.connectedDurationSeconds === 'number'
+        ? trackingMeta.connectedDurationSeconds
+        : Math.max(0, durationSeconds || 0);
+    const endedAt = trackingMeta?.endedAt || openedAtIso;
+    const initiatedAt = trackingMeta?.initiatedAt || endedAt;
+    const connectedAt = trackingMeta?.connectedAt || null;
+    const totalDurationSeconds =
+      typeof trackingMeta?.totalDurationSeconds === 'number'
+        ? trackingMeta.totalDurationSeconds
+        : null;
+    const trackingSource = trackingMeta?.trackingSource || 'desktop_fallback';
+    return {
+      callRequestId: trackingMeta?.callRequestId || null,
+      initiatedAt,
+      connectedAt,
+      endedAt,
+      connectedDurationSeconds,
+      totalDurationSeconds,
+      trackingSource,
+    };
+  }, [trackingMeta, durationSeconds, openedAtIso]);
+
+  const isCallBackLaterSelected = selectedDispositions.includes('Call Back Later');
+
+  const callbackValidation = useMemo(() => {
+    if (!isCallBackLaterSelected) {
+      return { dateError: null, timeError: null, callbackIso: null, reminderIso: null };
+    }
+    return validateCallbackFields(callbackDate, callbackTime);
+  }, [isCallBackLaterSelected, callbackDate, callbackTime]);
+
+  const reminderPreview = useMemo(() => {
+    if (!isCallBackLaterSelected || !callbackValidation.callbackIso || !callbackValidation.reminderIso) {
+      return null;
+    }
+    const cbIso = callbackValidation.callbackIso;
+    const remIso = callbackValidation.reminderIso;
+    return {
+      callbackDateFormatted: formatFullDateLocal(cbIso),
+      callbackTimeFormatted: formatLocalTime(cbIso),
+      reminderDateFormatted: formatFullDateLocal(remIso),
+      reminderTimeFormatted: formatLocalTime(remIso),
+      callbackLocal: `${formatFullDateLocal(cbIso)}, ${formatLocalTime(cbIso)}`,
+      reminderLocal: `${formatFullDateLocal(remIso)}, ${formatLocalTime(remIso)}`,
+    };
+  }, [isCallBackLaterSelected, callbackValidation]);
+
+  const toggleDisposition = (val: CallDisposition) => {
+    setSubmitError(null);
+    const wasSelected = selectedDispositions.includes(val);
+    if (val === 'Call Back Later') {
+      if (wasSelected) {
+        // Clear any staged callback schedule when Call Back Later is deselected
+        setCallbackDate('');
+        setCallbackTime('');
+      } else {
+        setTimeout(() => {
+          scrollViewRef.current?.scrollToEnd({ animated: true });
+        }, 80);
+      }
+    }
+    setSelectedDispositions((prev) =>
+      prev.includes(val) ? prev.filter((item) => item !== val) : [...prev, val]
+    );
+  };
+
+  const triggerImmediateSummaryEmail = async (summaryEventId?: string | null) => {
+    if (!summaryEventId || !isConfigured) return;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      if (!accessToken) return;
+
+      const baseUrl =
+        typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin
+          : process.env.EXPO_PUBLIC_SITE_URL || 'https://crm-9t61.netlify.app';
+
+      const resp = await fetch(
+        `${baseUrl.replace(/\/+$/, '')}/.netlify/functions/send-callback-reminders`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ eventId: summaryEventId }),
+        }
+      );
+      if (!resp.ok) {
+        debugCallingWarn('DispositionModal.summaryEmail', 'Immediate dispatch returned HTTP', resp.status);
+      }
+    } catch (err: any) {
+      debugCallingWarn('DispositionModal.summaryEmail', 'Immediate dispatch deferred to scheduler:', err?.message);
+    }
   };
 
   const saveCall = useMutation({
     mutationFn: async () => {
-      if (!disposition) {
-        throw new Error('Please select a call disposition.');
+      if (selectedDispositions.length === 0) {
+        throw new Error('Please select at least one call disposition.');
       }
 
-      const trimmedDate = followUpDate.trim();
-      if (disposition === 'Call Back Later' && !trimmedDate) {
-        throw new Error('Follow-up date (YYYY-MM-DD) is required for "Call Back Later".');
-      }
-
-      let followUpAt: string | null = null;
-      if (trimmedDate) {
-        const parsed = new Date(`${trimmedDate}T${followUpTime.trim() || '09:00'}:00`);
-        if (Number.isNaN(parsed.getTime())) {
-          throw new Error('Invalid follow-up date format. Use YYYY-MM-DD (e.g. 2026-12-05).');
-        }
-        followUpAt = parsed.toISOString();
-      }
-
-      const nowIso = new Date().toISOString();
-      const callPayload = {
-        customer_id: customer.id,
-        agent_id: agentId,
-        disposition,
-        notes: notes.trim() || null,
-        duration_seconds: duration,
-        follow_up_at: followUpAt,
-      };
-
-      const mappedStatus = mapDispositionToCustomerStatus(disposition, Boolean(followUpAt));
-      const customerPatch: Record<string, any> = {
-        last_disposition: disposition,
-        last_called_at: nowIso,
-        updated_at: nowIso,
-      };
-      if (mappedStatus) {
-        customerPatch.status = mappedStatus;
-      }
-      if (followUpAt) {
-        customerPatch.next_follow_up_at = followUpAt;
-      }
-
-      if (isConfigured) {
-        // 1. Insert call record (check error; fallback to supabaseRest if RLS blocks anon/client)
-        debugCallingLog('DispositionModal.callsInsert', 'Payload:', callPayload);
-        let callPath = 'supabase';
-        let insertRes = await supabase.from('calls').insert(callPayload).select().single();
-
-        if (insertRes.error) {
-          debugCallingWarn(
-            'DispositionModal.callsInsert',
-            'Primary client failed, falling back to supabaseRest:',
-            insertRes.error.message
-          );
-          callPath = 'supabaseRest';
-          const restInsert = await supabaseRest('calls', { method: 'POST', body: callPayload });
-          if (restInsert.error || !restInsert.data) {
-            const errMsg = restInsert.error?.message || insertRes.error.message || 'Failed to insert call record';
-            debugCallingError('DispositionModal.callsInsert', 'Both primary and supabaseRest failed:', errMsg);
-            throw new Error(errMsg);
-          }
-          insertRes = {
-            data: Array.isArray(restInsert.data) ? restInsert.data[0] : restInsert.data,
-            error: null,
-          } as any;
-        }
-        debugCallingLog('DispositionModal.callsInsert', `Saved via path=${callPath}`, insertRes.data);
-
-        // 2. Update customer record (check error explicitly; never succeed silently on failure)
-        debugCallingLog('DispositionModal.customersUpdate', 'Payload:', {
-          customerId: customer.id,
-          patch: customerPatch,
+      let callbackAtIso: string | null = null;
+      if (isCallBackLaterSelected) {
+        callbackAtIso = parseCallbackDateTime(callbackDate, callbackTime, {
+          requireBoth: true,
+          requireFuture: true,
         });
-
-        let customerPath = 'supabase';
-        let updRes = await supabase
-          .from('customers')
-          .update(customerPatch)
-          .eq('id', customer.id)
-          .select()
-          .single();
-
-        // Retry without newly added migration columns ONLY if schema hasn't been migrated yet
-        if (updRes.error?.message?.includes('Could not find the')) {
-          debugCallingWarn(
-            'DispositionModal.customersUpdate',
-            'New tracking columns missing pre-migration; retrying status/updated_at only:',
-            updRes.error.message
-          );
-          const legacyPatch: Record<string, any> = { updated_at: nowIso };
-          if (mappedStatus) legacyPatch.status = mappedStatus;
-          updRes = await supabase
-            .from('customers')
-            .update(legacyPatch)
-            .eq('id', customer.id)
-            .select()
-            .single();
-        }
-
-        if (updRes.error || !updRes.data) {
-          debugCallingWarn(
-            'DispositionModal.customersUpdate',
-            'Primary client update failed, falling back to supabaseRest:',
-            updRes.error?.message || 'No rows updated'
-          );
-          customerPath = 'supabaseRest';
-          const restUpd = await supabaseRest(`customers?id=eq.${customer.id}`, {
-            method: 'PATCH',
-            body: customerPatch,
-          });
-          if (restUpd.error || !restUpd.data || (Array.isArray(restUpd.data) && restUpd.data.length === 0)) {
-            const errMsg =
-              restUpd.error?.message ||
-              updRes.error?.message ||
-              'Customer status update was rejected (check RLS policy)';
-            debugCallingError('DispositionModal.customersUpdate', 'Both primary and supabaseRest failed:', {
-              customerPatch,
-              errMsg,
-            });
-            throw new Error(errMsg);
-          }
-          updRes = {
-            data: Array.isArray(restUpd.data) ? restUpd.data[0] : restUpd.data,
-            error: null,
-          } as any;
-        }
-
-        debugCallingLog('DispositionModal.customersUpdate', `Response via path=${customerPath}:`, updRes.data);
       }
 
-      return { callPayload, customerPatch };
+      if (!isConfigured) {
+        return {
+          ok: true,
+          dispositions: selectedDispositions,
+          callback_at: callbackAtIso,
+          summary_email_event_id: null,
+        };
+      }
+
+      debugCallingLog('DispositionModal.log_call_disposition_tx', 'Calling atomic RPC', {
+        customer_id: customer.id,
+        dispositions: selectedDispositions,
+        callback_at: callbackAtIso,
+        tracking: effectiveTracking,
+      });
+
+      const { data: rpcData, error: rpcError } = await supabase.rpc('log_call_disposition_tx', {
+        p_customer_id: customer.id,
+        p_dispositions: selectedDispositions,
+        p_notes: notes.trim() || null,
+        p_callback_at: callbackAtIso,
+        p_call_request_id: effectiveTracking.callRequestId || null,
+        p_initiated_at: effectiveTracking.initiatedAt || null,
+        p_connected_at: effectiveTracking.connectedAt || null,
+        p_ended_at: effectiveTracking.endedAt || new Date().toISOString(),
+        p_connected_duration_seconds: effectiveTracking.connectedDurationSeconds,
+        p_total_duration_seconds: effectiveTracking.totalDurationSeconds ?? null,
+        p_tracking_source: effectiveTracking.trackingSource,
+      });
+
+      if (rpcError) {
+        debugCallingError('DispositionModal.log_call_disposition_tx', 'RPC failed:', rpcError);
+        if (rpcError.message?.includes('log_call_disposition_tx')) {
+          throw new Error(
+            'Database schema update required: please run migration 20261201000004_multi_disposition_call_tracking_email_events.sql in Supabase SQL Editor.'
+          );
+        }
+        throw new Error(rpcError.message || 'Failed to save call disposition transaction.');
+      }
+
+      if (rpcData?.summary_email_event_id) {
+        await triggerImmediateSummaryEmail(rpcData.summary_email_event_id);
+      }
+
+      return rpcData;
     },
     onSuccess: async () => {
       await Promise.all([
@@ -226,26 +480,30 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
         qc.invalidateQueries({ queryKey: ['dashboard-calls'] }),
         qc.invalidateQueries({ queryKey: ['customers'] }),
         qc.invalidateQueries({ queryKey: ['customer', customer.id] }),
+        qc.invalidateQueries({ queryKey: ['customer-dispositions'] }),
         qc.invalidateQueries({ queryKey: ['updates', customer.id] }),
         qc.invalidateQueries({ queryKey: ['follow-ups'] }),
+        qc.invalidateQueries({ queryKey: ['callback-reminders'] }),
+        qc.invalidateQueries({ queryKey: ['callback-email-logs'] }),
+        qc.invalidateQueries({ queryKey: ['email-events'] }),
         qc.invalidateQueries({ queryKey: ['dashboard-metrics'] }),
       ]);
 
       showToast(
         'success',
-        'Call & Status Saved! 📞',
-        `${disposition} · ${formatDuration(duration)}`
+        'Call Logged & Saved',
+        `${selectedDispositions.join(' + ')} · ${formatDurationClock(effectiveTracking.connectedDurationSeconds)}`
       );
 
-      setDisposition(null);
+      setSelectedDispositions([]);
       setNotes('');
-      setFollowUpDate('');
-      setFollowUpTime('');
+      setCallbackDate('');
+      setCallbackTime('');
       setSubmitError(null);
       onComplete();
     },
     onError: (err: any) => {
-      const msg = err?.message || 'Failed to save call disposition or customer status.';
+      const msg = err?.message || 'Failed to save call disposition.';
       setSubmitError(msg);
       showToast('error', 'Save Failed', msg);
     },
@@ -253,7 +511,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
 
   if (!visible) return null;
 
-  const isDateRequired = disposition === 'Call Back Later';
+  const callTimestampRef = effectiveTracking.endedAt || effectiveTracking.initiatedAt || openedAtIso;
 
   return (
     <View
@@ -277,7 +535,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
           borderWidth: 1,
           borderColor: '#334155',
           width: '100%',
-          maxWidth: 520,
+          maxWidth: 560,
           maxHeight: '95%',
           shadowColor: '#000',
           shadowOffset: { width: 0, height: 20 },
@@ -286,13 +544,13 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
           overflow: 'hidden',
         }}
       >
-        {/* Header — Non-dismissable notice */}
+        {/* A. Header */}
         <View
           style={{
             backgroundColor: 'rgba(13, 148, 136, 0.15)',
             borderBottomWidth: 1,
             borderBottomColor: '#1e293b',
-            padding: 20,
+            padding: 18,
             gap: 6,
           }}
         >
@@ -319,77 +577,131 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
           >
             <AlertCircle size={12} color="#f87171" />
             <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
-              Mandatory — this modal cannot be skipped
+              Mandatory — select one or more call outcomes before continuing
             </Text>
           </View>
         </View>
 
-        <ScrollView contentContainerStyle={{ padding: 20, gap: 20 }}>
-          {/* Call Duration */}
-          <View style={{ gap: 8 }}>
-            <Text style={{ fontSize: 13, fontWeight: '600', color: '#94a3b8' }}>
-              Call Duration (seconds)
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Clock size={14} color="#64748b" />
-              <TextInput
-                value={String(duration)}
-                onChangeText={(v) => setDuration(parseInt(v, 10) || 0)}
-                keyboardType="number-pad"
-                style={{
-                  flex: 1,
-                  backgroundColor: '#1e293b',
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: '#334155',
-                  color: '#f8fafc',
-                  fontSize: 15,
-                  fontWeight: '700',
-                  padding: 10,
-                  fontFamily: 'monospace',
-                }}
-              />
-              <Text style={{ fontSize: 14, color: '#94a3b8' }}>{formatDuration(duration)}</Text>
+        <ScrollView ref={scrollViewRef} contentContainerStyle={{ padding: 18, gap: 18 }}>
+          {/* B. Automatic Call Details (Read-only, never editable) */}
+          <View
+            style={{
+              backgroundColor: '#111c2e',
+              borderWidth: 1,
+              borderColor: '#1e293b',
+              borderRadius: 12,
+              padding: 12,
+              gap: 10,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Clock size={14} color="#38bdf8" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase' }}>
+                  Automatic Call Tracking
+                </Text>
+              </View>
+              <Text style={{ fontSize: 11, color: '#2dd4bf', fontWeight: '600' }}>Auto-Captured</Text>
             </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Date</Text>
+                <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
+                  {formatLocalDate(callTimestampRef)}
+                </Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Time</Text>
+                <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
+                  {formatLocalTime(callTimestampRef)}
+                </Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 130, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Connected Duration</Text>
+                <Text style={{ fontSize: 13, color: '#10b981', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
+                  {formatDurationClock(effectiveTracking.connectedDurationSeconds)}
+                </Text>
+              </View>
+              {typeof effectiveTracking.totalDurationSeconds === 'number' && (
+                <View style={{ flex: 1, minWidth: 120, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                  <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Total Session</Text>
+                  <Text style={{ fontSize: 13, color: '#94a3b8', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
+                    {formatDurationClock(effectiveTracking.totalDurationSeconds)}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <Text style={{ fontSize: 11, color: '#94a3b8', lineHeight: 15 }}>
+              Source: {getTrackingSourceLabel(effectiveTracking.trackingSource)}
+            </Text>
           </View>
 
-          {/* Disposition Selection */}
+          {/* C. Multiple Disposition Selection */}
           <View style={{ gap: 10 }}>
-            <Text style={{ fontSize: 13, fontWeight: '600', color: '#94a3b8' }}>
-              Disposition *
-            </Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: '#94a3b8' }}>
+                Call Dispositions * (Multi-select allowed)
+              </Text>
+              <Text style={{ fontSize: 11, color: selectedDispositions.length > 0 ? '#2dd4bf' : '#64748b', fontWeight: '700' }}>
+                {selectedDispositions.length} selected
+              </Text>
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {DISPOSITIONS.map((d) => (
-                <Pressable
-                  key={d.value}
-                  onPress={() => {
-                    setDisposition(d.value);
-                    setSubmitError(null);
-                  }}
-                  style={{
-                    paddingVertical: 8,
-                    paddingHorizontal: 14,
-                    borderRadius: 8,
-                    backgroundColor: disposition === d.value ? `${d.color}25` : '#1e293b',
-                    borderWidth: 1.5,
-                    borderColor: disposition === d.value ? d.color : '#334155',
-                  }}
-                >
-                  <Text
+              {DISPOSITIONS.map((d) => {
+                const isSelected = selectedDispositions.includes(d.value);
+                return (
+                  <Pressable
+                    key={d.value}
+                    onPress={() => toggleDisposition(d.value)}
                     style={{
-                      fontSize: 13,
-                      fontWeight: '600',
-                      color: disposition === d.value ? d.color : '#64748b',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingVertical: 8,
+                      paddingHorizontal: 12,
+                      borderRadius: 8,
+                      backgroundColor: isSelected ? `${d.color}28` : '#1e293b',
+                      borderWidth: 1.5,
+                      borderColor: isSelected ? d.color : '#334155',
                     }}
                   >
-                    {d.label}
-                  </Text>
-                </Pressable>
-              ))}
+                    <View
+                      style={{
+                        width: 15,
+                        height: 15,
+                        borderRadius: 4,
+                        borderWidth: 1.5,
+                        borderColor: isSelected ? d.color : '#475569',
+                        backgroundColor: isSelected ? d.color : 'transparent',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {isSelected && <Check size={10} color="#0f172a" strokeWidth={3} />}
+                    </View>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: isSelected ? '700' : '600',
+                        color: isSelected ? d.color : '#94a3b8',
+                      }}
+                    >
+                      {d.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
+            {!isCallBackLaterSelected && (
+              <Text style={{ fontSize: 11, color: '#64748b' }}>
+                Tip: Select <Text style={{ color: '#fbbf24', fontWeight: '700' }}>Call Back Later</Text> to reveal Callback Date &amp; Callback Time pickers and schedule a 10-minute email reminder.
+              </Text>
+            )}
           </View>
 
-          {/* Notes */}
+          {/* D. Call Notes */}
           <View style={{ gap: 8 }}>
             <Text style={{ fontSize: 13, fontWeight: '600', color: '#94a3b8' }}>
               Call Notes
@@ -406,7 +718,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               <TextInput
                 value={notes}
                 onChangeText={setNotes}
-                placeholder="What was discussed? Customer requirements, deal size, software needs, objections..."
+                placeholder="Enter exact notes (e.g. Customer asked about pricing / wants demo at 5 PM)..."
                 placeholderTextColor="#475569"
                 multiline
                 numberOfLines={4}
@@ -415,30 +727,194 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
             </View>
           </View>
 
-          {/* Follow-up Scheduling */}
-          <View style={{ gap: 8 }}>
+          {/* E. Dedicated Callback Scheduling Section (Below Call Notes, Above Email Notifications) */}
+          {isCallBackLaterSelected && (
+            <View
+              style={{
+                gap: 12,
+                backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                borderWidth: 1.5,
+                borderColor: 'rgba(245, 158, 11, 0.45)',
+                borderRadius: 12,
+                padding: 14,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Calendar size={15} color="#f59e0b" />
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#fbbf24' }}>
+                    📅 Schedule Callback / Follow-up
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+                    borderWidth: 1,
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    borderRadius: 999,
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#fbbf24', textTransform: 'uppercase' }}>
+                    Required
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: isDesktopLayout ? 'row' : 'column', gap: 12 }}>
+                {/* Callback Date */}
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: '#e2e8f0' }}>
+                    Callback Date <Text style={{ color: '#f87171' }}>*</Text>
+                  </Text>
+                  {Platform.OS === 'web' ? (
+                    React.createElement('input', {
+                      type: 'date',
+                      required: true,
+                      min: getTodayLocalYmd(),
+                      value: callbackDate,
+                      'aria-label': 'Callback Date',
+                      onChange: (e: any) => {
+                        setSubmitError(null);
+                        setCallbackDate(String(e?.target?.value ?? ''));
+                      },
+                      style: {
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        backgroundColor: '#1e293b',
+                        color: '#f8fafc',
+                        border: `1px solid ${callbackValidation.dateError ? '#ef4444' : '#334155'}`,
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        fontSize: 14,
+                        fontFamily: 'inherit',
+                        colorScheme: 'dark',
+                        outline: 'none',
+                      },
+                    })
+                  ) : (
+                    <Input
+                      placeholder="DD/MM/YYYY"
+                      value={callbackDate}
+                      onChangeText={(v) => {
+                        setSubmitError(null);
+                        setCallbackDate(v);
+                      }}
+                      error={callbackValidation.dateError || undefined}
+                    />
+                  )}
+                  {Platform.OS === 'web' && callbackValidation.dateError && (
+                    <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
+                      {callbackValidation.dateError}
+                    </Text>
+                  )}
+                </View>
+
+                {/* Callback Time */}
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: '#e2e8f0' }}>
+                    Callback Time <Text style={{ color: '#f87171' }}>*</Text>
+                  </Text>
+                  {Platform.OS === 'web' ? (
+                    React.createElement('input', {
+                      type: 'time',
+                      required: true,
+                      value: callbackTime,
+                      'aria-label': 'Callback Time',
+                      onChange: (e: any) => {
+                        setSubmitError(null);
+                        setCallbackTime(String(e?.target?.value ?? ''));
+                      },
+                      style: {
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        backgroundColor: '#1e293b',
+                        color: '#f8fafc',
+                        border: `1px solid ${callbackValidation.timeError ? '#ef4444' : '#334155'}`,
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        fontSize: 14,
+                        fontFamily: 'inherit',
+                        colorScheme: 'dark',
+                        outline: 'none',
+                      },
+                    })
+                  ) : (
+                    <Input
+                      placeholder="05:00 PM"
+                      value={callbackTime}
+                      onChangeText={(v) => {
+                        setSubmitError(null);
+                        setCallbackTime(v);
+                      }}
+                      error={callbackValidation.timeError || undefined}
+                    />
+                  )}
+                  {Platform.OS === 'web' && callbackValidation.timeError && (
+                    <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
+                      {callbackValidation.timeError}
+                    </Text>
+                  )}
+                </View>
+              </View>
+
+              {reminderPreview ? (
+                <View
+                  style={{
+                    backgroundColor: '#090d16',
+                    borderWidth: 1,
+                    borderColor: 'rgba(16, 185, 129, 0.35)',
+                    borderRadius: 8,
+                    padding: 10,
+                    gap: 3,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#34d399' }}>
+                    Automatic Reminder Calculated (-10 minutes)
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#e2e8f0' }}>
+                    Callback: <Text style={{ fontWeight: '700' }}>{reminderPreview.callbackDateFormatted} · {reminderPreview.callbackTimeFormatted}</Text>
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#fbbf24' }}>
+                    Reminder Date: <Text style={{ fontWeight: '700' }}>{reminderPreview.reminderDateFormatted}</Text> · Reminder Time: <Text style={{ fontWeight: '700' }}>{reminderPreview.reminderTimeFormatted}</Text>
+                  </Text>
+                </View>
+              ) : (
+                <Text style={{ fontSize: 11, color: '#94a3b8' }}>
+                  Select the exact future Callback Date &amp; Callback Time requested by the customer (local timezone).
+                </Text>
+              )}
+            </View>
+          )}
+
+          {/* F. Email Notification Notice */}
+          <View
+            style={{
+              backgroundColor: 'rgba(56, 189, 248, 0.08)',
+              borderWidth: 1,
+              borderColor: 'rgba(56, 189, 248, 0.25)',
+              borderRadius: 10,
+              padding: 12,
+              gap: 4,
+            }}
+          >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Calendar size={14} color={isDateRequired ? '#f59e0b' : '#94a3b8'} />
-              <Text style={{ fontSize: 13, fontWeight: '600', color: isDateRequired ? '#fbbf24' : '#94a3b8' }}>
-                {isDateRequired
-                  ? 'Schedule Follow-up * (Required for Call Back Later)'
-                  : 'Schedule Follow-up (optional — keeps Interested in Follow-ups too)'}
+              <Mail size={13} color="#38bdf8" />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#38bdf8' }}>
+                Automatic Email Notifications
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Input
-                placeholder="Date (YYYY-MM-DD)"
-                value={followUpDate}
-                onChangeText={setFollowUpDate}
-                containerStyle={{ flex: 1 }}
-              />
-              <Input
-                placeholder="Time (HH:MM)"
-                value={followUpTime}
-                onChangeText={setFollowUpTime}
-                containerStyle={{ flex: 1 }}
-              />
-            </View>
+            <Text style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 16 }}>
+              • Call Summary Email will be sent on save from tulasitakur05@gmail.com to resoniratech@gmail.com (CC: tulasitakur05@gmail.com).
+            </Text>
+            {isCallBackLaterSelected && (
+              <Text style={{ fontSize: 11, color: '#fbbf24', lineHeight: 16 }}>
+                {reminderPreview
+                  ? `• URGENT Callback Reminder Email scheduled for ${reminderPreview.reminderLocal} (10 min before ${reminderPreview.callbackLocal}).`
+                  : '• URGENT Callback Reminder Email will be scheduled automatically for 10 minutes before your entered Callback Time.'}
+              </Text>
+            )}
           </View>
 
           {/* Error */}
@@ -456,7 +932,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
             </View>
           )}
 
-          {/* Submit */}
+          {/* G. Submit */}
           <Button
             title="Log Call & Continue"
             onPress={() => {
@@ -464,7 +940,10 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               saveCall.mutate();
             }}
             loading={saveCall.isPending}
-            disabled={!disposition}
+            disabled={
+              selectedDispositions.length === 0 ||
+              (isCallBackLaterSelected && !callbackValidation.callbackIso)
+            }
             size="lg"
           />
         </ScrollView>

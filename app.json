@@ -30,6 +30,7 @@
       "permissions": [
         "android.permission.CALL_PHONE",
         "android.permission.READ_PHONE_STATE",
+        "android.permission.READ_CALL_LOG",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.SYSTEM_ALERT_WINDOW",

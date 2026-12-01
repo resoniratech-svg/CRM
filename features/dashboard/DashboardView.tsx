@@ -12,16 +12,22 @@ import {
   PhoneForwarded, Flame, CheckCircle, Clock
 } from 'lucide-react-native';
 import { useAuth } from '@/features/auth/AuthContext';
-import { useCustomers, isFollowUpCustomer } from '@/features/customers/useCustomers';
+import {
+  useCustomers,
+  isFollowUpCustomer,
+  useCustomerDispositions,
+  buildDispositionMemberships,
+  ALL_CALL_DISPOSITIONS,
+} from '@/features/customers/useCustomers';
 import { useQuery } from '@tanstack/react-query';
 import { supabase, isConfigured } from '@/lib/supabase/client';
-import { Customer, Call, CustomerStatus } from '@/lib/supabase/types';
+import { Customer, Call, CustomerStatus, CallDisposition } from '@/lib/supabase/types';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 interface DashboardViewProps {
-  onNavigateCustomers: (statusFilter?: CustomerStatus | '') => void;
+  onNavigateCustomers: (statusFilter?: CustomerStatus | '', dispositionFilter?: CallDisposition | '') => void;
   onNavigateDialer: () => void;
   onNavigateFollowUps: () => void;
 }
@@ -33,8 +39,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const { profile, isAdmin } = useAuth();
 
-  // 1. Live Customers from Supabase
+  // 1. Live Customers & Normalized Dispositions from Supabase
   const { data: customers = [], isLoading: customersLoading } = useCustomers({}, profile?.id || '', isAdmin);
+  const { data: customerDispositions = [] } = useCustomerDispositions(Boolean(profile));
+
+  const { customersByDisposition } = useMemo(
+    () => buildDispositionMemberships(customers, customerDispositions),
+    [customers, customerDispositions]
+  );
 
   // 2. Live Calls from Supabase
   const { data: calls = [] } = useQuery({
@@ -93,7 +105,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [calls]);
 
   const connectedCalls = useMemo(() => {
-    return calls.filter((c) => c.disposition === 'Connected' || c.disposition === 'Interested' || c.disposition === 'Converted').length;
+    return calls.filter((c) => {
+      const list = Array.isArray(c.dispositions) && c.dispositions.length > 0 ? c.dispositions : [c.disposition];
+      return list.includes('Connected') || list.includes('Interested') || list.includes('Converted');
+    }).length;
   }, [calls]);
 
   const connectRate = calls.length > 0 ? Math.round((connectedCalls / calls.length) * 100) : 0;
@@ -521,6 +536,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </View>
         </Card>
       </View>
+
+      {/* Normalized Customer Disposition Lists (All 9 Outcomes with Multi-Membership Counts) */}
+      <Card style={{ gap: 14 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <View>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: '#f8fafc' }}>
+              Customer Call Outcome Lists
+            </Text>
+            <Text style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+              Multi-select memberships preserved across calls — click any outcome list to filter Customers
+            </Text>
+          </View>
+          <Badge label="Multi-List Routing" variant="info" size="sm" />
+        </View>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+          {ALL_CALL_DISPOSITIONS.map((disp) => {
+            const count = customersByDisposition[disp]?.size || 0;
+            const label = disp === 'Call Back Later' ? 'Follow-ups / Call Back Later' : disp;
+            const color =
+              disp === 'Connected' || disp === 'Converted'
+                ? '#10b981'
+                : disp === 'Interested'
+                ? '#14b8a6'
+                : disp === 'Call Back Later'
+                ? '#f59e0b'
+                : disp === 'Busy'
+                ? '#f97316'
+                : disp === 'Wrong Number'
+                ? '#8b5cf6'
+                : '#ef4444';
+            return (
+              <Pressable
+                key={disp}
+                onPress={() => onNavigateCustomers('', disp)}
+                style={({ pressed }) => [
+                  {
+                    minWidth: 160,
+                    flex: 1,
+                    backgroundColor: '#0d1724',
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: count > 0 ? `${color}55` : '#1e293b',
+                    padding: 12,
+                    gap: 4,
+                  },
+                  { cursor: 'pointer' } as any,
+                  pressed && { backgroundColor: '#162438' },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+                  <ArrowRight size={12} color="#64748b" />
+                </View>
+                <Text style={{ fontSize: 22, fontWeight: '800', color: '#f8fafc' }}>{count}</Text>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: '#cbd5e1' }} numberOfLines={1}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Card>
 
       {/* Admin View: Team Performance Scoreboard (100% REAL DATA) */}
       {isAdmin && (
