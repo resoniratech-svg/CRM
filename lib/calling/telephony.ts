@@ -63,33 +63,50 @@ export function setStoredPairedDeviceId(deviceId: string | null) {
   setPersistedItem(PAIRED_DEVICE_KEY, deviceId);
 }
 
+const DEFAULT_PUBLIC_SITE_URL =
+  process.env.EXPO_PUBLIC_SITE_URL || 'https://crm-9t61.netlify.app';
+
+export function isDisallowedPairHost(url: string): boolean {
+  const lower = (url || '').trim().toLowerCase();
+  if (!lower) return true;
+  if (lower.includes('app.netlify.com')) return true;
+  if (lower.includes('localhost') || lower.includes('127.0.0.1')) return true;
+  if (/https?:\/\/[^/]*--[^/]*\.netlify\.app/.test(lower)) return true;
+  return false;
+}
+
 export function getStoredLanHostUrl(): string {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location) {
     try {
+      const { protocol, hostname, origin } = window.location;
+      if (
+        hostname &&
+        !isDisallowedPairHost(origin) &&
+        (protocol === 'https:' || protocol === 'http:')
+      ) {
+        return origin.replace(/\/+$/, '');
+      }
       if (typeof window.localStorage !== 'undefined') {
         const saved = window.localStorage.getItem(LAN_HOST_KEY);
-        if (saved) return saved;
-      }
-      if (window.location) {
-        const { protocol, hostname, port, origin } = window.location;
-        if (hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
-          return origin;
+        if (saved && !isDisallowedPairHost(saved)) {
+          return saved.replace(/\/+$/, '');
         }
-        return `${protocol}//192.168.1.157${port ? `:${port}` : ''}`;
       }
     } catch {}
   }
-  return process.env.EXPO_PUBLIC_SITE_URL || 'https://your-site.netlify.app';
+  return DEFAULT_PUBLIC_SITE_URL.replace(/\/+$/, '');
 }
 
 export function setStoredLanHostUrl(url: string) {
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (isDisallowedPairHost(cleaned)) return;
   if (
     Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
     typeof window.localStorage !== 'undefined'
   ) {
     try {
-      window.localStorage.setItem(LAN_HOST_KEY, url.trim().replace(/\/+$/, ''));
+      window.localStorage.setItem(LAN_HOST_KEY, cleaned);
     } catch {}
   }
 }

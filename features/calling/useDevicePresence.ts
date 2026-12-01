@@ -162,23 +162,59 @@ export async function refreshPairingTokenDb(deviceId: string): Promise<Device | 
 }
 
 export async function claimPairingTokenDb(agentId: string, pairToken: string): Promise<Device | null> {
+  const cleanToken = (pairToken || '').trim();
+  if (!cleanToken) {
+    throw new Error('Missing pairing token.');
+  }
+
   const devices = await fetchAgentDevicesDb(agentId);
-  const match = devices.find((d) => d.pairing_token === pairToken || d.id === pairToken);
-  if (!match) return null;
+  const match = devices.find((d) => d.pairing_token === cleanToken);
+  if (!match) {
+    throw new Error('Pairing QR code is invalid, already used, or belongs to another account. Generate a fresh 5-minute QR on desktop.');
+  }
+
+  if (match.agent_id !== agentId) {
+    throw new Error('This pairing token belongs to a different agent account.');
+  }
 
   if (
-    match.pairing_token === pairToken &&
     match.pairing_token_expires_at &&
     Date.now() > new Date(match.pairing_token_expires_at).getTime()
   ) {
+    await updateDeviceDb(match.id, { pairing_token: null, pairing_token_expires_at: null });
     throw new Error('Pairing QR code expired (5-minute limit). Generate a fresh QR link on desktop.');
   }
 
-  const activated = await setActiveDeviceExclusiveDb(agentId, match.id);
-  if (activated) {
-    setStoredPairedDeviceId(activated.id);
+  // Deactivate prior devices for this agent
+  await supabase
+    .from('devices')
+    .update({ is_active: false })
+    .eq('agent_id', agentId)
+    .eq('is_active', true);
+
+  // Atomically claim & invalidate single-use pairing_token
+  const nowIso = new Date().toISOString();
+  const res = await supabase
+    .from('devices')
+    .update({
+      is_active: true,
+      last_seen_at: nowIso,
+      pairing_token: null,
+      pairing_token_expires_at: null,
+    })
+    .eq('id', match.id)
+    .eq('agent_id', agentId)
+    .eq('pairing_token', cleanToken)
+    .select()
+    .maybeSingle();
+
+  if (res.error || !res.data) {
+    throw new Error('Pairing token was already used. Generate a new 5-minute pairing QR on desktop.');
   }
-  return activated;
+
+  const claimed = res.data as Device;
+  setStoredPairedDeviceId(claimed.id);
+  return claimed;
 }
 
 /**

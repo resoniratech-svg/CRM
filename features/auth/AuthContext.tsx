@@ -99,7 +99,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { error: 'Supabase is not configured. Check EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY.' };
     }
 
-    setIsLoading(true);
     const cleanEmail = email.trim().toLowerCase();
 
     try {
@@ -118,8 +117,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {};
     } catch (err: any) {
       return { error: err?.message || 'Login failed' };
-    } finally {
-      setIsLoading(false);
     }
   };
 

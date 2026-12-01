@@ -14,9 +14,32 @@
   node_bundler = "esbuild"
 
 [[redirects]]
+  from = "/resonira-dialer.apk"
+  to = "/downloads/resonira.apk"
+  status = 301
+
+[[redirects]]
+  from = "/downloads/resonira.apk"
+  to = "/downloads/resonira.apk"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+[[headers]]
+  for = "/downloads/*.apk"
+  [headers.values]
+    Content-Type = "application/vnd.android.package-archive"
+    Content-Disposition = "attachment; filename=\"resonira.apk\""
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/.well-known/*"
+  [headers.values]
+    Content-Type = "application/json"
+    Cache-Control = "public, max-age=3600"
 
 [[headers]]
   for = "/sw.js"
@@ -30,6 +53,11 @@
 
 [[headers]]
   for = "/companion/index.html"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/download/index.html"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
 

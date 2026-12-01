@@ -17,6 +17,7 @@ import {
   Switch,
   useWindowDimensions,
   Image,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -592,22 +593,34 @@ export default function CompanionScreen() {
           </View>
         </View>
 
-        {/* Android Mobile Web Banner prompting native APK install */}
+        {/* Android Mobile Web Banner prompting native APK launch or install */}
         {isAndroidWebBrowser && (
           <Card style={{ gap: 10, borderColor: '#38bdf8', backgroundColor: '#0c192c' }}>
             <Text style={{ fontSize: 14, fontWeight: '800', color: '#38bdf8' }}>
-              Install the Resonira Dialer app for automatic calling
+              {urlPairToken ? 'Open Pairing Link in Resonira Android App' : 'Install Resonira Android App for Automatic Calling'}
             </Text>
             <Text style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 18 }}>
-              Browser links require manual taps and show "Open with Phone / Zoom". Install the native Android APK for zero-tap SIM dialing directly from desktop.
+              Browser links require manual taps and show "Open with Phone / Zoom". Use the native Resonira APK for automatic SIM dialing.
             </Text>
-            <Button
-              title="⬇️ Download Native Android APK"
-              size="sm"
-              variant="primary"
-              icon={<Download size={14} color="#fff" />}
-              onPress={() => router.push('/download')}
-            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {urlPairToken && (
+                <Button
+                  title="Open Installed App"
+                  size="sm"
+                  variant="success"
+                  onPress={() => {
+                    Linking.openURL(`resonira://companion?pair=${encodeURIComponent(urlPairToken)}`).catch(() => {});
+                  }}
+                />
+              )}
+              <Button
+                title="⬇️ Download Android APK (/download)"
+                size="sm"
+                variant="primary"
+                icon={<Download size={14} color="#fff" />}
+                onPress={() => router.push('/download')}
+              />
+            </View>
           </Card>
         )}
 

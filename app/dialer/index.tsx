@@ -55,10 +55,12 @@ import {
   isDeviceOnline,
   formatLastSeenAgo,
   getStoredLanHostUrl,
+  isDisallowedPairHost,
   setStoredLanHostUrl,
   triggerDirectTel,
   debugCallingLog,
 } from '@/lib/calling/telephony';
+import { Linking } from 'react-native';
 import { Device, DevicePlatform } from '@/lib/supabase/types';
 
 const POPULAR_BRANDS: { name: string; platform: DevicePlatform }[] = [
@@ -257,10 +259,25 @@ export default function DialerPairingScreen() {
     }
   }
 
-  const pairToken = activeDevice?.pairing_token || activeDevice?.id || '';
-  const cleanBase = (companionBaseUrl || 'http://192.168.1.157:8081').trim().replace(/\/+$/, '');
-  const pairUrl = pairToken ? `${cleanBase}/companion?pair=${encodeURIComponent(pairToken)}` : `${cleanBase}/companion`;
-  const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(pairUrl)}`;
+  const rawCandidateBase = (companionBaseUrl || '').trim().replace(/\/+$/, '');
+  const cleanBase = isDisallowedPairHost(rawCandidateBase)
+    ? getStoredLanHostUrl()
+    : rawCandidateBase;
+  const downloadPageUrl = `${cleanBase}/download`;
+  const apkDirectUrl = `${cleanBase}/downloads/resonira.apk`;
+  const downloadQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(downloadPageUrl)}`;
+
+  // Short-lived single-use token ONLY (never raw device ID)
+  const pairToken = activeDevice?.pairing_token || '';
+  const isPairExpired = Boolean(
+    activeDevice?.pairing_token_expires_at &&
+      Date.now() > new Date(activeDevice.pairing_token_expires_at).getTime()
+  );
+  const hasValidPairToken = Boolean(pairToken && !isPairExpired);
+  const pairUrl = hasValidPairToken
+    ? `${cleanBase}/companion?pair=${encodeURIComponent(pairToken)}`
+    : `${cleanBase}/companion`;
+  const pairQrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(pairUrl)}`;
 
   const handleGenerateTimedQrLink = async () => {
     if (!activeDevice) {
@@ -490,31 +507,100 @@ export default function DialerPairingScreen() {
         </Card>
       )}
 
-      {/* ─── 2. QR CODE & COMPANION LINK PAIRING ──────────────────── */}
-      <Card style={{ gap: 14, borderColor: 'rgba(56, 189, 248, 0.35)' }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <QrCode size={18} color="#38bdf8" />
-          <Text style={{ fontSize: 16, fontWeight: '800', color: '#f8fafc' }}>
-            Pair Phone via Companion URL / QR Code
-          </Text>
+      {/* ─── 2A. INSTALL RESONIRA ANDROID APP (DOWNLOAD QR) ─────────── */}
+      <Card style={{ gap: 14, borderColor: 'rgba(16, 185, 129, 0.4)' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Smartphone size={18} color="#10b981" />
+            <Text style={{ fontSize: 16, fontWeight: '800', color: '#f8fafc' }}>
+              A. Install Resonira Android App
+            </Text>
+          </View>
+          <Badge label="APK v1.0.0 • Android 10+" variant="success" size="sm" />
         </View>
 
         <View style={{ flexDirection: isCompact ? 'column' : 'row', gap: 16, alignItems: isCompact ? 'stretch' : 'center' }}>
           {Platform.OS === 'web' && (
-            <View style={{ backgroundColor: '#ffffff', padding: 10, borderRadius: 12, alignSelf: isCompact ? 'center' : 'flex-start' }}>
-              <Image source={{ uri: qrImageUrl }} style={{ width: 148, height: 148 }} />
+            <View style={{ backgroundColor: '#ffffff', padding: 10, borderRadius: 12, alignSelf: isCompact ? 'center' : 'flex-start', alignItems: 'center', gap: 4 }}>
+              <Image source={{ uri: downloadQrUrl }} style={{ width: 148, height: 148 }} />
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#0f172a' }}>QR A: Download App</Text>
+            </View>
+          )}
+
+          <View style={{ flex: isCompact ? undefined : 1, minWidth: 0, width: isCompact ? '100%' : undefined, gap: 10 }}>
+            <Text style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 19 }}>
+              Scan <Text style={{ fontWeight: '700', color: '#34d399' }}>QR A</Text> on your Android phone to open the public download page and install the Resonira APK (never needs Netlify login).
+            </Text>
+            <View style={{ backgroundColor: '#090d16', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#1e293b', gap: 4 }}>
+              <Text style={{ fontSize: 11, color: '#64748b' }}>Public Download Page URL:</Text>
+              <Text style={{ fontSize: 12, color: '#34d399', fontFamily: 'monospace' }} selectable>
+                {downloadPageUrl}
+              </Text>
+              <Text style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>Direct Signed APK URL (v1.0.0):</Text>
+              <Text style={{ fontSize: 12, color: '#94a3b8', fontFamily: 'monospace' }} selectable>
+                {apkDirectUrl}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <Button
+                title="Download APK (v1.0.0)"
+                size="sm"
+                variant="success"
+                icon={<Smartphone size={14} color="#fff" />}
+                onPress={() => {
+                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                    window.open(apkDirectUrl, '_blank');
+                  } else {
+                    Linking.openURL(apkDirectUrl).catch(() => {});
+                  }
+                }}
+              />
+              <Button
+                title="Open /download Page"
+                size="sm"
+                variant="outline"
+                icon={<ExternalLink size={13} color="#2dd4bf" />}
+                onPress={() => router.push('/download')}
+              />
+            </View>
+          </View>
+        </View>
+      </Card>
+
+      {/* ─── 2B. PAIR EXISTING MOBILE (ONE-TIME PAIRING QR) ─────────── */}
+      <Card style={{ gap: 14, borderColor: 'rgba(56, 189, 248, 0.35)' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <QrCode size={18} color="#38bdf8" />
+            <Text style={{ fontSize: 16, fontWeight: '800', color: '#f8fafc' }}>
+              B. Pair Existing Mobile
+            </Text>
+          </View>
+          <Badge
+            label={hasValidPairToken ? 'Single-Use Token Ready' : 'Click Generate Pairing QR'}
+            variant={hasValidPairToken ? 'info' : 'warning'}
+            size="sm"
+          />
+        </View>
+
+        <View style={{ flexDirection: isCompact ? 'column' : 'row', gap: 16, alignItems: isCompact ? 'stretch' : 'center' }}>
+          {Platform.OS === 'web' && hasValidPairToken && (
+            <View style={{ backgroundColor: '#ffffff', padding: 10, borderRadius: 12, alignSelf: isCompact ? 'center' : 'flex-start', alignItems: 'center', gap: 4 }}>
+              <Image source={{ uri: pairQrImageUrl }} style={{ width: 148, height: 148 }} />
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#0f172a' }}>QR B: Pair Device (5m)</Text>
             </View>
           )}
 
           <View style={{ flex: isCompact ? undefined : 1, minWidth: 0, width: isCompact ? '100%' : undefined, gap: 10 }}>
             <View style={{ gap: 4 }}>
               <Text style={{ fontSize: 12, color: '#94a3b8', fontWeight: '600' }}>
-                Companion Host URL (Mac LAN IP or Netlify HTTPS URL)
+                Public Production Host URL
               </Text>
               <TextInput
                 value={companionBaseUrl}
                 onChangeText={handleSaveBaseUrl}
-                placeholder="https://your-site.netlify.app"
+                placeholder="https://crm-9t61.netlify.app"
                 placeholderTextColor="#475569"
                 style={{
                   backgroundColor: '#090d16',
@@ -530,19 +616,19 @@ export default function DialerPairingScreen() {
             </View>
 
             <View style={{ backgroundColor: '#090d16', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#1e293b', gap: 4 }}>
-              <Text style={{ fontSize: 11, color: '#64748b' }}>Direct Pairing Link (Open on Phone):</Text>
-              <Text style={{ fontSize: 12, color: '#2dd4bf', fontFamily: 'monospace' }} selectable>
-                {pairUrl}
+              <Text style={{ fontSize: 11, color: '#64748b' }}>One-Time Device Pairing Link:</Text>
+              <Text style={{ fontSize: 12, color: hasValidPairToken ? '#2dd4bf' : '#fbbf24', fontFamily: 'monospace' }} selectable>
+                {hasValidPairToken ? pairUrl : 'Token consumed or expired — click "Generate Pairing QR" below'}
               </Text>
               <Text style={{ fontSize: 11, color: '#94a3b8' }}>
-                Pairing tokens expire in 5 minutes{formatExpiryTime(activeDevice?.pairing_token_expires_at)}
+                Single-use & expires in 5 minutes{hasValidPairToken ? formatExpiryTime(activeDevice?.pairing_token_expires_at) : '.'}
               </Text>
             </View>
 
             <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
               {activeDevice && (
                 <Button
-                  title="Generate 5-Min QR Link"
+                  title="Generate Pairing QR"
                   size="sm"
                   variant="primary"
                   loading={isRefreshingQr}
@@ -551,25 +637,19 @@ export default function DialerPairingScreen() {
                 />
               )}
               <Button
-                title="Copy Pairing Link"
+                title="Copy Pairing URL"
                 size="sm"
                 variant="secondary"
+                disabled={!hasValidPairToken}
                 icon={<Copy size={13} color="#e2e8f0" />}
                 onPress={handleCopyPairUrl}
               />
               <Button
-                title="Open /companion View"
+                title="Open Companion"
                 size="sm"
                 variant="outline"
                 icon={<ExternalLink size={13} color="#2dd4bf" />}
                 onPress={() => router.push('/companion')}
-              />
-              <Button
-                title="Download Android Auto-Dialer APK (/download)"
-                size="sm"
-                variant="outline"
-                icon={<Smartphone size={13} color="#38bdf8" />}
-                onPress={() => router.push('/download')}
               />
             </View>
           </View>

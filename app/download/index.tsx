@@ -12,8 +12,9 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 
+const APK_VERSION = '1.0.0';
 const APK_DOWNLOAD_URL =
-  process.env.EXPO_PUBLIC_ANDROID_APK_URL || '/resonira-dialer.apk';
+  process.env.EXPO_PUBLIC_ANDROID_APK_URL || '/downloads/resonira.apk';
 
 export default function DownloadApkScreen() {
   const router = useRouter();
@@ -24,7 +25,7 @@ export default function DownloadApkScreen() {
   const siteOrigin =
     Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://your-site.netlify.app';
+      : 'https://crm-9t61.netlify.app';
 
   const downloadPageUrl = `${siteOrigin}/download`;
   const apkFullUrl = APK_DOWNLOAD_URL.startsWith('http')
@@ -65,10 +66,10 @@ export default function DownloadApkScreen() {
           </View>
           <View style={{ flexShrink: 1, minWidth: 0 }}>
             <Text style={{ fontSize: isCompact ? 18 : 22, fontWeight: '800', color: '#f8fafc' }}>
-              Resonira for Android
+              Download Resonira Android App
             </Text>
             <Text style={{ fontSize: 12, color: '#94a3b8' }}>
-              Zero-tap automatic SIM calling directly from Desktop CRM
+              Latest Version: v{APK_VERSION} • Zero-tap SIM calling from Desktop CRM
             </Text>
           </View>
         </View>
@@ -90,19 +91,19 @@ export default function DownloadApkScreen() {
           </View>
 
           <View style={{ flex: isCompact ? undefined : 1, minWidth: 0, width: isCompact ? '100%' : undefined, gap: 12 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <QrCode size={16} color="#2dd4bf" />
-              <Badge label="Android 10+ Signed APK" variant="success" size="sm" />
+              <Badge label={`Version ${APK_VERSION} (Android 10+ APK)`} variant="success" size="sm" />
             </View>
             <Text style={{ fontSize: 15, fontWeight: '700', color: '#f8fafc' }}>
-              Scan this QR code on your Android phone or tap Download below
+              Scan this QR code or tap Download APK directly
             </Text>
             <Text style={{ fontSize: 12, color: '#94a3b8', lineHeight: 18 }}>
               Unlike the mobile browser (which shows "Open with Phone / Zoom" and needs manual taps), the native APK uses Android `ACTION_CALL` to dial immediately with zero phone taps.
             </Text>
 
             <Button
-              title="⬇️ Download Resonira Dialer (.apk)"
+              title={`⬇️ Download APK (v${APK_VERSION})`}
               size="lg"
               variant="success"
               icon={<Download size={18} color="#fff" />}
