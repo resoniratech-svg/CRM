@@ -8,7 +8,7 @@ import { View, Text, ScrollView, Pressable, TextInput, ActivityIndicator } from 
 import {
   Phone, Mail, MapPin, Tag, User, Building2, PhoneCall,
   Sparkles, List, Clock, AlertCircle, MessageSquare, Calendar,
-  Edit2, Trash2
+  Edit2, Trash2, ClipboardCheck
 } from 'lucide-react-native';
 import { useQuery } from '@tanstack/react-query';
 import { Customer, CallbackReminder } from '@/lib/supabase/types';
@@ -46,12 +46,13 @@ const DISPOSITION_COLORS: Record<string, string> = {
 interface Props {
   customer: Customer;
   onCallRequest?: () => void;
+  onManualCallLog?: (customer: Customer) => void;
   onEdit?: (customer: Customer) => void;
   onDelete?: (customer: Customer) => void;
   isDesktop?: boolean;
 }
 
-export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, onEdit, onDelete, isDesktop }) => {
+export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, onManualCallLog, onEdit, onDelete, isDesktop }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [noteText, setNoteText] = useState('');
   const { profile } = useAuth();
@@ -127,7 +128,7 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
               <Badge label={customer.status} variant={getStatusBadgeVariant(customer.status)} />
             </View>
           </View>
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {onEdit && (
               <Button
                 title="Edit"
@@ -144,6 +145,15 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
                 variant="danger"
                 size="sm"
                 icon={<Trash2 size={13} color="#fff" />}
+              />
+            )}
+            {onManualCallLog && (
+              <Button
+                title="Update Call Log"
+                onPress={() => onManualCallLog(customer)}
+                variant="outline"
+                size="sm"
+                icon={<ClipboardCheck size={13} color="#38bdf8" />}
               />
             )}
             <Button
@@ -331,13 +341,32 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
         {/* ── CALLS ── */}
         {activeTab === 'calls' && (
           <View style={{ gap: 12 }}>
+            {onManualCallLog && (
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#111c2e', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#1e293b', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flex: 1, minWidth: 180 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#f8fafc' }}>
+                    Forgot to update after a call?
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#94a3b8' }}>
+                    Log or update a missed call disposition, notes &amp; callback reminder directly.
+                  </Text>
+                </View>
+                <Button
+                  title="Update Call Log"
+                  onPress={() => onManualCallLog(customer)}
+                  variant="primary"
+                  size="sm"
+                  icon={<ClipboardCheck size={13} color="#fff" />}
+                />
+              </View>
+            )}
             {callsLoading && <ActivityIndicator color="#0d9488" />}
             {!callsLoading && calls.length === 0 && (
               <View style={{ alignItems: 'center', paddingVertical: 40, gap: 10 }}>
                 <PhoneCall size={36} color="#334155" />
                 <Text style={{ color: '#64748b', fontSize: 14 }}>No calls logged yet</Text>
                 <Text style={{ color: '#475569', fontSize: 12, textAlign: 'center' }}>
-                  Click "📞 Call" on desktop to initiate an outbound call via your paired mobile phone
+                  Click &quot;Call&quot; to place a call, or click &quot;Update Call Log&quot; above if you already called this customer.
                 </Text>
               </View>
             )}

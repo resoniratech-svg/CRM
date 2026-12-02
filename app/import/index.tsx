@@ -28,6 +28,7 @@ import {
   validateSheetRows,
   executeChunkedImport,
   rollbackImportBatch,
+  fetchExistingCustomersForDedup,
   ParsedSheetInfo,
   ValidatedImportRow,
 } from '@/lib/import/importEngine';
@@ -36,7 +37,10 @@ import {
   TARGET_COLUMNS,
   TargetColumnKey,
 } from '@/lib/import/columnSynonyms';
-import * as XLSX from 'xlsx';
+import {
+  readWebFileBytes,
+  pickNativeSpreadsheetFile,
+} from '@/lib/import/pickSpreadsheet';
 
 export default function ImportScreen() {
   const { user, profile } = useAuth();
@@ -83,45 +87,68 @@ export default function ImportScreen() {
     },
   ]);
 
+  const processLoadedBytes = (name: string, bytes: Uint8Array) => {
+    setFileName(name);
+    const inspected = inspectWorkbook(bytes);
+    if (!inspected.sheetNames.length) {
+      throw new Error('No readable worksheet found in this file.');
+    }
+    setSheetNames(inspected.sheetNames);
+    setSheetData(inspected.sheets);
+
+    const firstSheet = inspected.sheetNames[0];
+    setActiveSheet(firstSheet);
+
+    const rows = inspected.sheets[firstSheet]?.rows || [];
+    setRawRows(rows);
+
+    const autoMapped = autoMapHeaders(inspected.sheets[firstSheet]?.headers || []);
+    setColumnMapping(autoMapped);
+
+    setStep('mapping');
+    showToast({
+      title: 'Workbook Parsed',
+      message: `Loaded ${rows.length} records across ${inspected.sheetNames.length} sheet(s).`,
+      type: 'success',
+    });
+  };
+
   // Handle file selection (web file input)
   const handleFileChange = async (e: any) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setFileName(file.name);
     try {
-      const buffer = await file.arrayBuffer();
-      const inspected = inspectWorkbook(buffer);
-      setSheetNames(inspected.sheetNames);
-      setSheetData(inspected.sheets);
-
-      const firstSheet = inspected.sheetNames[0];
-      setActiveSheet(firstSheet);
-
-      // Extract full rows for the first sheet
-      const workbook = XLSX.read(buffer, { type: 'array' });
-      const currentSheet = workbook.Sheets[firstSheet];
-      const headerIdx = inspected.sheets[firstSheet]?.headerRowIndex || 0;
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(currentSheet, {
-        range: headerIdx,
-        defval: '',
-      });
-      setRawRows(rows);
-
-      // Auto-map headers
-      const autoMapped = autoMapHeaders(inspected.sheets[firstSheet]?.headers || []);
-      setColumnMapping(autoMapped);
-
-      setStep('mapping');
-      showToast({
-        title: 'Workbook Parsed',
-        message: `Loaded ${rows.length} records across ${inspected.sheetNames.length} sheet(s).`,
-        type: 'success',
-      });
+      const bytes = await readWebFileBytes(file);
+      processLoadedBytes(file.name, bytes);
     } catch (err: any) {
       showToast({
         title: 'Error reading file',
         message: err.message || 'Please upload a valid .xlsx, .xls or .csv file.',
+        type: 'error',
+      });
+    } finally {
+      if (e.target) {
+        try {
+          e.target.value = '';
+        } catch {}
+      }
+    }
+  };
+
+  const handleBrowsePress = async () => {
+    if (Platform.OS === 'web') {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const picked = await pickNativeSpreadsheetFile();
+      if (!picked) return;
+      processLoadedBytes(picked.name, picked.bytes);
+    } catch (err: any) {
+      showToast({
+        title: 'Error reading file',
+        message: err.message || 'Could not read spreadsheet from mobile storage.',
         type: 'error',
       });
     }
@@ -132,12 +159,13 @@ export default function ImportScreen() {
     setActiveSheet(name);
     const info = sheetData[name];
     if (!info) return;
+    setRawRows(info.rows || []);
     const autoMapped = autoMapHeaders(info.headers);
     setColumnMapping(autoMapped);
   };
 
   // Proceed to preview
-  const handleProceedToPreview = () => {
+  const handleProceedToPreview = async () => {
     // Check if Name or Business Name, and Mobile are mapped
     const hasName = Object.values(columnMapping).includes('name');
     const hasBusiness = Object.values(columnMapping).includes('business_name');
@@ -152,7 +180,8 @@ export default function ImportScreen() {
       return;
     }
 
-    const valResult = validateSheetRows(rawRows, columnMapping);
+    const existing = await fetchExistingCustomersForDedup();
+    const valResult = validateSheetRows(rawRows, columnMapping, existing);
     setValidationData(valResult);
     setStep('preview');
   };
@@ -225,7 +254,7 @@ export default function ImportScreen() {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".xlsx, .xls, .csv"
+          accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
           style={{ display: 'none' }}
           onChange={handleFileChange}
         />
@@ -293,9 +322,9 @@ export default function ImportScreen() {
           </View>
 
           <Button
-            label="Browse Computer (.xlsx, .csv)"
+            label={Platform.OS === 'web' ? 'Choose File (.xlsx, .xls, .csv)' : 'Choose Spreadsheet on Device'}
             variant="primary"
-            onPress={() => fileInputRef.current?.click()}
+            onPress={handleBrowsePress}
           />
         </Card>
       )}

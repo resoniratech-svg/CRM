@@ -1,13 +1,16 @@
 // ==============================================================================
 // Resonira CRM: Robust Multi-Sheet Excel & CSV Import Engine
-// Parses files, detects header offsets, maps synonyms, validates E.164, and batches
+// Parses files, detects header offsets, maps synonyms, validates E.164,
+// prevents exact/empty-detail duplicates while allowing multi-business records,
+// and batches inserts into Supabase.
 // ==============================================================================
 
 import * as XLSX from 'xlsx';
-import { autoMapHeaders, TargetColumnKey, TARGET_COLUMNS } from './columnSynonyms';
-import { cleanPhoneNumber, CleanedPhoneResult } from './phoneCleaner';
-import { supabase } from '@/lib/supabase/client';
+import { autoMapHeaders, TargetColumnKey } from './columnSynonyms';
+import { cleanPhoneNumber } from './phoneCleaner';
+import { supabase, isConfigured } from '@/lib/supabase/client';
 import { Customer } from '@/lib/supabase/types';
+import { MOCK_CUSTOMERS } from '@/lib/supabase/mock-data';
 
 export interface ParsedSheetInfo {
   sheetName: string;
@@ -15,6 +18,25 @@ export interface ParsedSheetInfo {
   headers: string[];
   headerRowIndex: number;
   previewRows: Record<string, any>[];
+  rows: Record<string, any>[];
+}
+
+export interface ExistingCustomerRecord {
+  id?: string;
+  name?: string | null;
+  type_of_business?: string | null;
+  business_name?: string | null;
+  contact_no?: string | null;
+  primary_phone?: string | null;
+  secondary_phone?: string | null;
+  contacted_date?: string | null;
+  status?: string | null;
+  lead?: string | null;
+  lead_temperature?: string | null;
+  remarks?: string | null;
+  email?: string | null;
+  city?: string | null;
+  source?: string | null;
 }
 
 export interface ValidatedImportRow {
@@ -35,6 +57,7 @@ export interface ValidatedImportRow {
   errors: string[];
   warnings: string[];
   isDuplicate: boolean;
+  duplicateReason?: 'exact' | 'name_phone_empty_fields' | 'legacy_phone_set';
 }
 
 export interface ImportBatchResult {
@@ -42,12 +65,46 @@ export interface ImportBatchResult {
   totalRows: number;
   importedCount: number;
   skippedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
   errorCount: number;
   errors: { row: number; error: string }[];
 }
 
+function normText(v: unknown): string {
+  return String(v ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function normPhone(v: unknown): string {
+  const cleaned = cleanPhoneNumber(v);
+  if (cleaned.primaryPhone) return cleaned.primaryPhone;
+  return normText(v);
+}
+
 /**
- * Reads an Excel file buffer or ArrayBuffer and returns sheets info with detected headers.
+ * Decodes base64 string into Uint8Array without relying solely on Node Buffer.
+ */
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const clean = base64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(clean, 'base64'));
+  }
+  throw new Error('Base64 decoder unavailable in this runtime');
+}
+
+/**
+ * Reads an Excel/CSV file ArrayBuffer or Uint8Array and returns sheet metadata + rows.
  */
 export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
   sheetNames: string[];
@@ -60,7 +117,6 @@ export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
     const sheet = workbook.Sheets[name];
     if (!sheet) continue;
 
-    // Convert sheet to array of arrays to find header row
     const rawMatrix: any[][] = XLSX.utils.sheet_to_json(sheet, {
       header: 1,
       defval: '',
@@ -74,11 +130,11 @@ export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
         headers: [],
         headerRowIndex: 0,
         previewRows: [],
+        rows: [],
       };
       continue;
     }
 
-    // Auto-detect header row: find first row that contains at least 2 non-empty string cells
     let headerRowIndex = 0;
     for (let i = 0; i < Math.min(10, rawMatrix.length); i++) {
       const row = rawMatrix[i];
@@ -89,9 +145,10 @@ export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
       }
     }
 
-    const headers = (rawMatrix[headerRowIndex] || []).map((h) => String(h || '').trim()).filter(Boolean);
+    const headers = (rawMatrix[headerRowIndex] || [])
+      .map((h) => String(h || '').trim())
+      .filter(Boolean);
 
-    // Get preview rows (first 20 rows after header)
     const jsonRows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet, {
       range: headerRowIndex,
       defval: '',
@@ -103,6 +160,7 @@ export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
       headers,
       headerRowIndex,
       previewRows: jsonRows.slice(0, 20),
+      rows: jsonRows,
     };
   }
 
@@ -113,12 +171,115 @@ export function inspectWorkbook(data: ArrayBuffer | Uint8Array): {
 }
 
 /**
- * Validates full sheet rows against column mappings and existing phone numbers.
+ * Fetches all existing customers (paginated cleanly past 1,000 rows) for smart duplicate checks.
+ */
+export async function fetchExistingCustomersForDedup(): Promise<ExistingCustomerRecord[]> {
+  if (!isConfigured) {
+    return MOCK_CUSTOMERS as ExistingCustomerRecord[];
+  }
+
+  const all: ExistingCustomerRecord[] = [];
+  const PAGE_SIZE = 1000;
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('customers')
+      .select(
+        'id,name,type_of_business,business_name,contact_no,primary_phone,secondary_phone,contacted_date,status,lead,lead_temperature,remarks,email,city,source'
+      )
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) {
+      console.warn('Could not load existing customers for duplicate detection:', error.message);
+      break;
+    }
+
+    const batch = (data || []) as ExistingCustomerRecord[];
+    all.push(...batch);
+
+    if (batch.length < PAGE_SIZE) {
+      break;
+    }
+    from += PAGE_SIZE;
+  }
+
+  return all;
+}
+
+interface NormalizedRowForCompare {
+  nameNorm: string;
+  phoneNorm: string;
+  bizNorm: string;
+  dateNorm: string;
+  rawStatusNorm: string;
+  resolvedStatusNorm: string;
+  rawLeadNorm: string;
+  defaultLeadNorm: string;
+  rawNotesNorm: string;
+  resolvedNotesNorm: string;
+  emailNorm: string;
+  rawCityNorm: string;
+  secPhoneNorm: string;
+  hasRemainingFields: boolean;
+}
+
+function isExactMatchWithExisting(
+  cand: NormalizedRowForCompare,
+  ex: ExistingCustomerRecord
+): boolean {
+  const exName = normText(ex.name);
+  const exPhone = normPhone(ex.contact_no || ex.primary_phone);
+  if (exName !== cand.nameNorm || exPhone !== cand.phoneNorm) {
+    return false;
+  }
+
+  const exBiz = normText(ex.type_of_business || ex.business_name);
+  if (exBiz !== cand.bizNorm) return false;
+
+  const exDate = normText(ex.contacted_date);
+  if (exDate !== cand.dateNorm) return false;
+
+  const exStatus = normText(ex.status || 'New');
+  if (exStatus !== cand.resolvedStatusNorm) return false;
+
+  const exLead = normText(ex.lead || ex.lead_temperature);
+  const leadMatches = cand.rawLeadNorm
+    ? exLead === cand.rawLeadNorm
+    : exLead === '' || exLead === cand.defaultLeadNorm;
+  if (!leadMatches) return false;
+
+  const exRemarks = normText(ex.remarks);
+  const remarksMatch =
+    cand.rawNotesNorm === exRemarks || cand.resolvedNotesNorm === exRemarks;
+  if (!remarksMatch) return false;
+
+  const exEmail = normText(ex.email);
+  if (exEmail !== cand.emailNorm) return false;
+
+  const exCity = normText(ex.city || 'General');
+  const cityMatches = cand.rawCityNorm
+    ? exCity === cand.rawCityNorm
+    : exCity === '' || exCity === 'general';
+  if (!cityMatches) return false;
+
+  const exSecPhone = normPhone(ex.secondary_phone);
+  if (exSecPhone !== cand.secPhoneNorm) return false;
+
+  return true;
+}
+
+/**
+ * Validates sheet rows against column mappings and existing CRM records.
+ * Duplicate Rules:
+ * 1. Exact duplicate across all columns (in DB or earlier in file) -> DO NOT IMPORT.
+ * 2. Same Name + Mobile with NO remaining fields filled when an existing row exists -> DO NOT IMPORT.
+ * 3. Same Name / Phone (or 2-3 columns) with DIFFERENT non-empty remaining columns (e.g. another business) -> ALLOW IMPORT.
  */
 export function validateSheetRows(
   rows: Record<string, any>[],
   columnMapping: Record<string, TargetColumnKey | null>,
-  existingPhoneNumbers: Set<string> = new Set()
+  existingCustomersOrPhones: ExistingCustomerRecord[] | Set<string> = []
 ): {
   validatedRows: ValidatedImportRow[];
   totalValid: number;
@@ -126,12 +287,30 @@ export function validateSheetRows(
   totalDuplicates: number;
 } {
   const validatedRows: ValidatedImportRow[] = [];
-  const seenInFile = new Set<string>();
   let totalValid = 0;
   let totalErrors = 0;
   let totalDuplicates = 0;
 
-  // Invert mapping for quick lookup: targetKey -> raw header
+  const isLegacyPhoneSet = existingCustomersOrPhones instanceof Set;
+  const legacyPhones = isLegacyPhoneSet ? existingCustomersOrPhones : null;
+  const legacySeenInFile = new Set<string>();
+
+  // Index existing DB records + accepted file rows by name+phone for O(1) bucket checks
+  const recordsByNamePhone = new Map<string, ExistingCustomerRecord[]>();
+  const addToIndex = (rec: ExistingCustomerRecord) => {
+    const key = `${normText(rec.name)}||${normPhone(rec.contact_no || rec.primary_phone)}`;
+    const bucket = recordsByNamePhone.get(key) || [];
+    bucket.push(rec);
+    recordsByNamePhone.set(key, bucket);
+  };
+
+  if (!isLegacyPhoneSet) {
+    for (const ex of existingCustomersOrPhones) {
+      addToIndex(ex);
+    }
+  }
+
+  // Invert mapping: targetKey -> raw header
   const targetToRaw: Partial<Record<TargetColumnKey, string>> = {};
   for (const [raw, target] of Object.entries(columnMapping)) {
     if (target) {
@@ -143,7 +322,6 @@ export function validateSheetRows(
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    // Extract mapped fields
     const rawName = targetToRaw.name ? row[targetToRaw.name] : '';
     const rawMobile = targetToRaw.mobile ? row[targetToRaw.mobile] : '';
     const rawBusiness = targetToRaw.business_name ? row[targetToRaw.business_name] : '';
@@ -158,12 +336,14 @@ export function validateSheetRows(
     let name = String(rawName || '').trim();
     const businessName = String(rawBusiness || '').trim();
     const email = String(rawEmail || '').trim().toLowerCase();
-    const city = String(rawCity || 'General').trim();
+    const rawCityTrimmed = String(rawCity || '').trim();
+    const city = rawCityTrimmed || 'General';
     const source = String(rawSource || 'Excel Import').trim();
     const lead = String(rawLead || '').trim();
     const contactedDate = String(rawContactedDate || '').trim();
+    const rawStatusTrimmed = String(rawStatus || '').trim();
+    const rawNotesTrimmed = String(rawNotes || '').trim();
 
-    // Validate / Fallback Name
     if (!name) {
       if (businessName) {
         name = businessName;
@@ -174,36 +354,20 @@ export function validateSheetRows(
       }
     }
 
-    // Clean and validate Phone
     const phoneRes = cleanPhoneNumber(rawMobile);
-    let mobile = phoneRes.primaryPhone;
-    let isDuplicate = false;
+    const mobile = phoneRes.primaryPhone;
 
     if (!phoneRes.isValid) {
       errors.push(phoneRes.error || 'Invalid phone number format');
-    } else {
-      // Check duplicate
-      if (existingPhoneNumbers.has(mobile)) {
-        isDuplicate = true;
-        totalDuplicates++;
-        warnings.push(`Duplicate: already exists in CRM database (${mobile})`);
-      } else if (seenInFile.has(mobile)) {
-        isDuplicate = true;
-        totalDuplicates++;
-        warnings.push(`Duplicate: repeated inside this import file (${mobile})`);
-      } else {
-        seenInFile.add(mobile);
-      }
     }
 
-    // Validate email format if provided
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       warnings.push(`Malformed email format: ${email}`);
     }
 
-    // Smart Status Normalization for telecaller dispositions
+    // Smart Status Normalization
     let status: ValidatedImportRow['status'] = 'New';
-    const rawStatusLower = String(rawStatus || '').trim().toLowerCase();
+    const rawStatusLower = rawStatusTrimmed.toLowerCase();
     const rawLeadLower = lead.toLowerCase();
 
     if (
@@ -249,11 +413,14 @@ export function validateSheetRows(
       status = 'Converted';
     }
 
-    // Assemble rich notes combining remarks, lead info, and status notes
-    let notes = String(rawNotes || '').trim();
+    // Assemble notes
+    let notes = rawNotesTrimmed;
     const extraParts: string[] = [];
-    if (rawStatus && !['new', 'contacted', 'interested', 'follow-up', 'converted', 'lost'].includes(rawStatusLower)) {
-      extraParts.push(`Status: ${rawStatus}`);
+    if (
+      rawStatusTrimmed &&
+      !['new', 'contacted', 'interested', 'follow-up', 'converted', 'lost'].includes(rawStatusLower)
+    ) {
+      extraParts.push(`Status: ${rawStatusTrimmed}`);
     }
     if (lead) {
       extraParts.push(`Lead: ${lead}`);
@@ -265,11 +432,101 @@ export function validateSheetRows(
       notes = notes ? `${notes} | ${extraParts.join(' | ')}` : extraParts.join(' | ');
     }
 
+    const defaultLeadValue =
+      lead || (status === 'Interested' ? 'Hot' : status === 'Follow-up' ? 'Warm' : 'Cold');
+
+    const normCand: NormalizedRowForCompare = {
+      nameNorm: normText(name),
+      phoneNorm: normPhone(mobile),
+      bizNorm: normText(businessName),
+      dateNorm: normText(contactedDate),
+      rawStatusNorm: rawStatusLower,
+      resolvedStatusNorm: normText(status),
+      rawLeadNorm: rawLeadLower,
+      defaultLeadNorm: normText(defaultLeadValue),
+      rawNotesNorm: normText(rawNotesTrimmed),
+      resolvedNotesNorm: normText(notes),
+      emailNorm: normText(email),
+      rawCityNorm: normText(rawCityTrimmed),
+      secPhoneNorm: normPhone(phoneRes.secondaryPhone),
+      hasRemainingFields: Boolean(
+        normText(businessName) ||
+          normText(contactedDate) ||
+          rawStatusLower ||
+          rawLeadLower ||
+          normText(rawNotesTrimmed) ||
+          normText(email) ||
+          normText(rawCityTrimmed) ||
+          normPhone(phoneRes.secondaryPhone)
+      ),
+    };
+
+    let isDuplicate = false;
+    let duplicateReason: ValidatedImportRow['duplicateReason'];
+
     const isValid = errors.length === 0;
+
     if (isValid) {
-      totalValid++;
-    } else {
+      if (isLegacyPhoneSet && legacyPhones) {
+        if (legacyPhones.has(mobile) || legacySeenInFile.has(mobile)) {
+          isDuplicate = true;
+          duplicateReason = 'legacy_phone_set';
+          warnings.push(`Duplicate phone detected (${mobile}) — skipped`);
+        } else {
+          legacySeenInFile.add(mobile);
+        }
+      } else {
+        const key = `${normCand.nameNorm}||${normCand.phoneNorm}`;
+        const candidates = recordsByNamePhone.get(key) || [];
+
+        if (candidates.length > 0) {
+          const exactHit = candidates.some((ex) => isExactMatchWithExisting(normCand, ex));
+          if (exactHit) {
+            isDuplicate = true;
+            duplicateReason = 'exact';
+            warnings.push(
+              `Skipped: exact duplicate row already exists for ${name} (${mobile})`
+            );
+          } else if (!normCand.hasRemainingFields) {
+            isDuplicate = true;
+            duplicateReason = 'name_phone_empty_fields';
+            warnings.push(
+              `Skipped: ${name} (${mobile}) already exists and remaining fields are empty`
+            );
+          } else {
+            warnings.push(
+              `Same name/mobile with new business details — will import`
+            );
+          }
+        }
+
+        if (!isDuplicate) {
+          addToIndex({
+            name,
+            type_of_business: businessName || null,
+            business_name: businessName || null,
+            contact_no: mobile,
+            primary_phone: mobile,
+            secondary_phone: phoneRes.secondaryPhone || null,
+            contacted_date: contactedDate || null,
+            status,
+            lead: defaultLeadValue,
+            lead_temperature: defaultLeadValue,
+            remarks: notes || null,
+            email: email || null,
+            city,
+            source,
+          });
+        }
+      }
+    }
+
+    if (!isValid) {
       totalErrors++;
+    } else if (isDuplicate) {
+      totalDuplicates++;
+    } else {
+      totalValid++;
     }
 
     validatedRows.push({
@@ -290,6 +547,7 @@ export function validateSheetRows(
       errors,
       warnings,
       isDuplicate,
+      duplicateReason,
     });
   });
 
@@ -302,7 +560,7 @@ export function validateSheetRows(
 }
 
 /**
- * Commits valid import rows in chunks of 500 into Supabase or local storage.
+ * Commits only valid, non-duplicate rows in chunks of 500 into Supabase.
  */
 export async function executeChunkedImport(
   validatedRows: ValidatedImportRow[],
@@ -310,28 +568,42 @@ export async function executeChunkedImport(
   fileName: string,
   onProgress?: (progress: { current: number; total: number; percent: number }) => void
 ): Promise<ImportBatchResult> {
-  const validRows = validatedRows.filter((r) => r.isValid);
+  const validRows = validatedRows.filter((r) => r.isValid && !r.isDuplicate);
+  const duplicateCount = validatedRows.filter((r) => r.isValid && r.isDuplicate).length;
+  const invalidCount = validatedRows.filter((r) => !r.isValid).length;
   const total = validRows.length;
   const batchId = `batch_${Date.now()}`;
   const CHUNK_SIZE = 500;
 
   let importedCount = 0;
-  let skippedCount = validatedRows.length - validRows.length;
+  const skippedCount = duplicateCount + invalidCount;
   const errors: { row: number; error: string }[] = [];
   let batchRowCreated = false;
 
-  // Register import batch in DB if Supabase is connected
   try {
-    const { error: batchErr } = await (supabase.from('import_batches') as any).insert({
+    let batchRes = await (supabase.from('import_batches') as any).insert({
       id: batchId,
+      uploaded_by: assignedAgentId || null,
       file_name: fileName,
       total_rows: validatedRows.length,
       imported_count: 0,
       skipped_count: skippedCount,
-      failed_count: 0,
+      failed_count: invalidCount,
       status: 'processing',
     });
-    if (!batchErr) {
+    if (batchRes.error && batchRes.error.message?.includes('foreign key')) {
+      batchRes = await (supabase.from('import_batches') as any).insert({
+        id: batchId,
+        uploaded_by: null,
+        file_name: fileName,
+        total_rows: validatedRows.length,
+        imported_count: 0,
+        skipped_count: skippedCount,
+        failed_count: invalidCount,
+        status: 'processing',
+      });
+    }
+    if (!batchRes.error) {
       batchRowCreated = true;
     }
   } catch (err) {
@@ -363,7 +635,6 @@ export async function executeChunkedImport(
     try {
       let { error } = await (supabase.from('customers') as any).insert(dbPayload);
       if (error && (error.message?.includes('foreign key') || error.code === '23503')) {
-        // Fallback: strip batch id if foreign key error occurs
         const fallbackPayload = dbPayload.map(({ import_batch_id, assigned_agent_id, ...rest }) => ({
           ...rest,
           import_batch_id: null,
@@ -388,18 +659,18 @@ export async function executeChunkedImport(
       onProgress({
         current,
         total,
-        percent: Math.round((current / total) * 100),
+        percent: total > 0 ? Math.round((current / total) * 100) : 100,
       });
     }
   }
 
-  // Update import batch record
   if (batchRowCreated) {
     try {
       await (supabase.from('import_batches') as any)
         .update({
           imported_count: importedCount,
-          failed_count: skippedCount + errors.length,
+          skipped_count: skippedCount,
+          failed_count: invalidCount + errors.length,
           status: errors.length === 0 ? 'completed' : 'partially_failed',
         })
         .eq('id', batchId);
@@ -413,6 +684,8 @@ export async function executeChunkedImport(
     totalRows: validatedRows.length,
     importedCount,
     skippedCount,
+    duplicateCount,
+    invalidCount,
     errorCount: errors.length,
     errors,
   };
@@ -439,3 +712,5 @@ export async function rollbackImportBatch(batchId: string): Promise<{ success: b
     return { success: false };
   }
 }
+
+export { autoMapHeaders };

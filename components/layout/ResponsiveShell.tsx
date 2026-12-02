@@ -394,40 +394,62 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
           <Badge label={role} variant={isAdmin ? 'purple' : 'info'} size="sm" />
         </View>
 
-        {/* Dialer Status Pill */}
-        <Pressable
-          onPress={() => onSelectTab('dialer')}
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            backgroundColor: '#1e293b',
-            paddingVertical: 5,
-            paddingHorizontal: 10,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: '#334155',
-            flexShrink: 0,
-          }}
-        >
-          <View
+        {/* Mobile Quick Actions + Dialer Status Pill */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {onOpenImport && (
+            <Pressable
+              onPress={onOpenImport}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: '#1e293b',
+                paddingVertical: 5,
+                paddingHorizontal: 8,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: '#334155',
+              }}
+              accessibilityLabel="Import Excel"
+            >
+              <FileSpreadsheet size={14} color="#2dd4bf" />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#2dd4bf' }}>Import</Text>
+            </Pressable>
+          )}
+          <Pressable
+            onPress={() => onSelectTab('dialer')}
             style={{
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: isDialerOnline ? '#10b981' : hasActiveDialer ? '#ef4444' : '#f59e0b',
-            }}
-          />
-          <Text
-            style={{
-              fontSize: 11,
-              fontWeight: '600',
-              color: isDialerOnline ? '#34d399' : hasActiveDialer ? '#f87171' : '#fbbf24',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              backgroundColor: '#1e293b',
+              paddingVertical: 5,
+              paddingHorizontal: 10,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: '#334155',
+              flexShrink: 0,
             }}
           >
-            {isDialerOnline ? 'Phone Online' : hasActiveDialer ? 'Phone Offline' : 'Pair Phone'}
-          </Text>
-        </Pressable>
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: isDialerOnline ? '#10b981' : hasActiveDialer ? '#ef4444' : '#f59e0b',
+              }}
+            />
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '600',
+                color: isDialerOnline ? '#34d399' : hasActiveDialer ? '#f87171' : '#fbbf24',
+              }}
+            >
+              {isDialerOnline ? 'Phone Online' : hasActiveDialer ? 'Phone Offline' : 'Pair Phone'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Main Content Area */}

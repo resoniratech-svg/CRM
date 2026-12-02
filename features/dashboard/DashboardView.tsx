@@ -8,26 +8,30 @@ import React, { useMemo } from 'react';
 import { View, Text, ScrollView, Pressable } from 'react-native';
 import {
   PhoneCall, Users, CalendarClock, Sparkles, TrendingUp,
-  Award, Shield, Smartphone, ArrowRight, CheckCircle2, User, Building2,
-  PhoneForwarded, Flame, CheckCircle, Clock
+  Smartphone, ArrowRight, User, Clock, Flame, CheckCircle, PhoneOff
 } from 'lucide-react-native';
 import { useAuth } from '@/features/auth/AuthContext';
 import {
   useCustomers,
+  useAllCalls,
   isFollowUpCustomer,
   useCustomerDispositions,
   buildDispositionMemberships,
+  buildCalledCustomerIdSet,
   ALL_CALL_DISPOSITIONS,
+  CallStatusFilter,
 } from '@/features/customers/useCustomers';
-import { useQuery } from '@tanstack/react-query';
-import { supabase, isConfigured } from '@/lib/supabase/client';
-import { Customer, Call, CustomerStatus, CallDisposition } from '@/lib/supabase/types';
+import { CustomerStatus, CallDisposition } from '@/lib/supabase/types';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 interface DashboardViewProps {
-  onNavigateCustomers: (statusFilter?: CustomerStatus | '', dispositionFilter?: CallDisposition | '') => void;
+  onNavigateCustomers: (
+    statusFilter?: CustomerStatus | '',
+    dispositionFilter?: CallDisposition | '',
+    callStatusFilter?: CallStatusFilter
+  ) => void;
   onNavigateDialer: () => void;
   onNavigateFollowUps: () => void;
 }
@@ -48,27 +52,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [customers, customerDispositions]
   );
 
-  // 2. Live Calls from Supabase
-  const { data: calls = [] } = useQuery({
-    queryKey: ['dashboard-calls'],
-    queryFn: async () => {
-      if (isConfigured) {
-        try {
-          const { data, error } = await supabase
-            .from('calls')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (!error && data) return data as Call[];
-        } catch {}
-      }
-      return [];
-    },
-  });
-
-  // ─── Real Dynamic Calculations ─────────────────────────────────────────────
-
   // Total Leads
   const totalLeads = customers.length;
+
+  // 2. Live Calls & Called Coverage
+  const { data: calls = [] } = useAllCalls(Boolean(profile));
+
+  const calledCustomerIds = useMemo(
+    () => buildCalledCustomerIdSet(customers, calls, customerDispositions),
+    [customers, calls, customerDispositions]
+  );
+  const calledPeopleCount = useMemo(
+    () => customers.filter((c) => calledCustomerIds.has(c.id)).length,
+    [customers, calledCustomerIds]
+  );
+  const notCalledPeopleCount = Math.max(0, totalLeads - calledPeopleCount);
+  const calledPercent = totalLeads > 0 ? Math.round((calledPeopleCount / totalLeads) * 100) : 0;
+  const notCalledPercent = totalLeads > 0 ? Math.round((notCalledPeopleCount / totalLeads) * 100) : 0;
 
   // Follow-ups (synchronized with Follow-ups queue)
   const followUpLeads = useMemo(() => {
@@ -394,6 +394,99 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </View>
             <Text style={{ fontSize: 11, color: '#10b981', fontWeight: '700' }}>Customers →</Text>
           </View>
+        </Card>
+      </View>
+
+      {/* 2 Grid Boxes: Called People vs Not Called People */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 16 }}>
+        {/* Grid Box 1: Called People */}
+        <Card
+          onPress={() => onNavigateCustomers('', '', 'called')}
+          style={{
+            flex: 1,
+            minWidth: 260,
+            gap: 10,
+            borderWidth: 1,
+            borderColor: 'rgba(16, 185, 129, 0.35)',
+            backgroundColor: '#0d1926',
+          }}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: 'rgba(16, 185, 129, 0.16)', alignItems: 'center', justifyContent: 'center' }}>
+                <PhoneCall size={16} color="#10b981" />
+              </View>
+              <View>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#f8fafc', textTransform: 'uppercase' }}>
+                  Called People
+                </Text>
+                <Text style={{ fontSize: 11, color: '#94a3b8' }}>
+                  Leads with at least 1 logged call
+                </Text>
+              </View>
+            </View>
+            <ArrowRight size={15} color="#10b981" />
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 32, fontWeight: '800', color: '#10b981' }}>
+              {customersLoading ? '...' : calledPeopleCount}
+            </Text>
+            <Badge label={`${calledPercent}% of ${totalLeads}`} variant="success" size="sm" />
+          </View>
+
+          <View style={{ height: 6, backgroundColor: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
+            <View style={{ height: '100%', width: `${calledPercent}%`, backgroundColor: '#10b981', borderRadius: 3 }} />
+          </View>
+
+          <Text style={{ fontSize: 11, color: '#34d399', fontWeight: '700' }}>
+            View Called People →
+          </Text>
+        </Card>
+
+        {/* Grid Box 2: Not Called People */}
+        <Card
+          onPress={() => onNavigateCustomers('', '', 'not_called')}
+          style={{
+            flex: 1,
+            minWidth: 260,
+            gap: 10,
+            borderWidth: 1,
+            borderColor: 'rgba(245, 158, 11, 0.35)',
+            backgroundColor: '#0d1926',
+          }}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: 'rgba(245, 158, 11, 0.16)', alignItems: 'center', justifyContent: 'center' }}>
+                <PhoneOff size={16} color="#f59e0b" />
+              </View>
+              <View>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#f8fafc', textTransform: 'uppercase' }}>
+                  Not Called People
+                </Text>
+                <Text style={{ fontSize: 11, color: '#94a3b8' }}>
+                  Pending leads not yet called in CRM
+                </Text>
+              </View>
+            </View>
+            <ArrowRight size={15} color="#f59e0b" />
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 32, fontWeight: '800', color: '#fbbf24' }}>
+              {customersLoading ? '...' : notCalledPeopleCount}
+            </Text>
+            <Badge label={`${notCalledPercent}% of ${totalLeads}`} variant="warning" size="sm" />
+          </View>
+
+          <View style={{ height: 6, backgroundColor: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
+            <View style={{ height: '100%', width: `${notCalledPercent}%`, backgroundColor: '#f59e0b', borderRadius: 3 }} />
+          </View>
+
+          <Text style={{ fontSize: 11, color: '#fbbf24', fontWeight: '700' }}>
+            Open Not Called Queue →
+          </Text>
         </Card>
       </View>
 

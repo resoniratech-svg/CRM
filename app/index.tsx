@@ -25,6 +25,7 @@ import {
 } from '@/features/calling/useCallRequest';
 import { useActiveDialerDevice, useCompanionHeartbeat } from '@/features/calling/useDevicePresence';
 import { Customer, CustomerStatus, CallDisposition, CallTrackingMetadata } from '@/lib/supabase/types';
+import { CallStatusFilter } from '@/features/customers/useCustomers';
 import { useToast } from '@/components/ui/Toast';
 import {
   isMobileClient,
@@ -54,6 +55,7 @@ export default function IndexPage() {
   const [activeTab, setActiveTab] = useState<ActiveNavTab>(params.customerId ? 'customers' : 'dashboard');
   const [customerStatusFilter, setCustomerStatusFilter] = useState<CustomerStatus | ''>('');
   const [customerDispositionFilter, setCustomerDispositionFilter] = useState<CallDisposition | ''>('');
+  const [customerCallStatusFilter, setCustomerCallStatusFilter] = useState<CallStatusFilter>('');
   const [newCustomerModal, setNewCustomerModal] = useState(false);
   const [importModal, setImportModal] = useState(false);
 
@@ -222,9 +224,10 @@ export default function IndexPage() {
       case 'dashboard':
         return (
           <DashboardView
-            onNavigateCustomers={(statusFilter, dispositionFilter) => {
+            onNavigateCustomers={(statusFilter, dispositionFilter, callStatusFilter) => {
               setCustomerStatusFilter(statusFilter ?? '');
               setCustomerDispositionFilter(dispositionFilter ?? '');
+              setCustomerCallStatusFilter(callStatusFilter ?? '');
               setActiveTab('customers');
             }}
             onNavigateDialer={() => setActiveTab('dialer')}
@@ -241,6 +244,7 @@ export default function IndexPage() {
             onImportModalClosed={() => setImportModal(false)}
             initialStatusFilter={customerStatusFilter}
             initialDispositionFilter={customerDispositionFilter}
+            initialCallStatusFilter={customerCallStatusFilter}
             initialCustomerId={params.customerId || null}
             onCallRequest={handleCallRequest}
           />

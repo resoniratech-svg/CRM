@@ -6,7 +6,9 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase, isConfigured } from '@/lib/supabase/client';
 import { MOCK_CUSTOMERS, MOCK_PROFILES } from '@/lib/supabase/mock-data';
-import { Customer, CustomerStatus, CallDisposition, CustomerDisposition } from '@/lib/supabase/types';
+import { Customer, CustomerStatus, CallDisposition, CustomerDisposition, Call } from '@/lib/supabase/types';
+
+export type CallStatusFilter = '' | 'called' | 'not_called';
 
 export const ALL_CALL_DISPOSITIONS: CallDisposition[] = [
   'Connected',
@@ -110,35 +112,45 @@ export function useCustomers(
     queryKey: ['customers', filters, myId, isAdmin],
     queryFn: async () => {
       if (isConfigured) {
-        let query = supabase
-          .from('customers')
-          .select('*, assigned_agent:profiles(id,full_name,avatar_url)')
-          .order('updated_at', { ascending: false });
+        const PAGE_SIZE = 1000;
+        const collectPages = async (withJoin: boolean): Promise<Customer[]> => {
+          const all: Customer[] = [];
+          let from = 0;
+          while (true) {
+            let query = supabase
+              .from('customers')
+              .select(withJoin ? '*, assigned_agent:profiles(id,full_name,avatar_url)' : '*')
+              .order('updated_at', { ascending: false })
+              .range(from, from + PAGE_SIZE - 1);
 
-        if (filters.status) query = query.eq('status', filters.status);
-        if (filters.search) {
-          query = query.or(
-            `name.ilike.%${filters.search}%,type_of_business.ilike.%${filters.search}%,contact_no.ilike.%${filters.search}%,remarks.ilike.%${filters.search}%`
-          );
-        }
-        if (!isAdmin) query = query.eq('assigned_agent_id', myId);
+            if (filters.status) query = query.eq('status', filters.status);
+            if (filters.search) {
+              query = query.or(
+                `name.ilike.%${filters.search}%,type_of_business.ilike.%${filters.search}%,contact_no.ilike.%${filters.search}%,remarks.ilike.%${filters.search}%`
+              );
+            }
+            if (!isAdmin) query = query.eq('assigned_agent_id', myId);
 
-        const { data, error } = await query;
-        if (error) {
-          console.error('Customer fetch query error:', error);
-          // Resilient fallback: fetch all customer rows directly without relational join
-          let fallbackQuery = supabase
-            .from('customers')
-            .select('*')
-            .order('updated_at', { ascending: false });
-          if (filters.status) fallbackQuery = fallbackQuery.eq('status', filters.status);
-          const fallback = await fallbackQuery;
-          if (!fallback.error && fallback.data) {
-            return fallback.data as Customer[];
+            const { data, error } = await query;
+            if (error) throw error;
+            const page = (data || []) as unknown as Customer[];
+            all.push(...page);
+            if (page.length < PAGE_SIZE) break;
+            from += PAGE_SIZE;
           }
-          throw error;
+          return all;
+        };
+
+        try {
+          return await collectPages(true);
+        } catch (error) {
+          console.error('Customer fetch query error:', error);
+          try {
+            return await collectPages(false);
+          } catch {
+            throw error;
+          }
         }
-        return data as Customer[];
       }
       // mock
       const enriched = MOCK_CUSTOMERS.map((c) => ({
@@ -149,6 +161,102 @@ export function useCustomers(
     },
     staleTime: 1000 * 30,
   });
+}
+
+export function useBatchCustomers(batchId: string | null) {
+  return useQuery({
+    queryKey: ['batch-customers', batchId],
+    enabled: Boolean(batchId),
+    queryFn: async () => {
+      if (!batchId) return [] as Customer[];
+      if (!isConfigured) {
+        return MOCK_CUSTOMERS.filter((c) => c.import_batch_id === batchId) as Customer[];
+      }
+      const PAGE_SIZE = 1000;
+      const all: Customer[] = [];
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('customers')
+          .select('*, assigned_agent:profiles(id,full_name,avatar_url)')
+          .eq('import_batch_id', batchId)
+          .order('created_at', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (error) {
+          const fallback = await supabase
+            .from('customers')
+            .select('*')
+            .eq('import_batch_id', batchId)
+            .order('created_at', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          if (fallback.error) throw fallback.error;
+          const page = (fallback.data || []) as Customer[];
+          all.push(...page);
+          if (page.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+          continue;
+        }
+        const page = (data || []) as Customer[];
+        all.push(...page);
+        if (page.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      return all;
+    },
+    staleTime: 1000 * 30,
+  });
+}
+
+export function useAllCalls(enabled = true) {
+  return useQuery({
+    queryKey: ['dashboard-calls'],
+    enabled,
+    queryFn: async () => {
+      if (!isConfigured) return [] as Call[];
+      const PAGE_SIZE = 1000;
+      const all: Call[] = [];
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('calls')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error || !data) break;
+        const page = data as Call[];
+        all.push(...page);
+        if (page.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      return all;
+    },
+    staleTime: 1000 * 30,
+  });
+}
+
+export function buildCalledCustomerIdSet(
+  customers: Pick<Customer, 'id' | 'last_called_at' | 'last_disposition' | 'last_dispositions'>[],
+  calls: Pick<Call, 'customer_id'>[],
+  dispositions: Pick<CustomerDisposition, 'customer_id'>[]
+): Set<string> {
+  const calledIds = new Set<string>();
+  for (const call of calls) {
+    if (call.customer_id) calledIds.add(call.customer_id);
+  }
+  for (const disp of dispositions) {
+    if (disp.customer_id) calledIds.add(disp.customer_id);
+  }
+  for (const c of customers) {
+    if (
+      c.last_called_at ||
+      c.last_disposition ||
+      (Array.isArray(c.last_dispositions) && c.last_dispositions.length > 0)
+    ) {
+      calledIds.add(c.id);
+    }
+  }
+  return calledIds;
 }
 
 export function useCustomerDispositions(enabled = true) {

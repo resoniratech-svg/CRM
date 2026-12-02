@@ -9,7 +9,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { View, Text, Pressable, TextInput, ScrollView, Platform, useWindowDimensions } from 'react-native';
-import { PhoneCall, Calendar, Clock, AlertCircle, Check, Mail } from 'lucide-react-native';
+import { PhoneCall, Calendar, Clock, AlertCircle, Check, Mail, X } from 'lucide-react-native';
 import {
   Customer,
   CallDisposition,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/supabase/types';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { DatePickerField, TimePickerField } from '@/components/ui/DateTimePickerFields';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase, isConfigured } from '@/lib/supabase/client';
 import { useToast } from '@/components/ui/Toast';
@@ -193,6 +194,13 @@ function getTodayLocalYmd(): string {
   return `${y}-${m}-${day}`;
 }
 
+function getCurrentLocalHm(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 function formatFullDateLocal(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -284,6 +292,8 @@ interface DispositionModalProps {
   agentId: string;
   trackingMeta?: CallTrackingMetadata;
   durationSeconds?: number;
+  mode?: 'post_call' | 'manual_log';
+  onCancel?: () => void;
   onComplete: () => void;
 }
 
@@ -293,8 +303,11 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
   agentId,
   trackingMeta,
   durationSeconds = 0,
+  mode = 'post_call',
+  onCancel,
   onComplete,
 }) => {
+  const isManualLog = mode === 'manual_log';
   const qc = useQueryClient();
   const { showToast } = useToast();
   const { width } = useWindowDimensions();
@@ -304,17 +317,47 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
   const [notes, setNotes] = useState('');
   const [callbackDate, setCallbackDate] = useState('');
   const [callbackTime, setCallbackTime] = useState('');
+  const [manualCallDate, setManualCallDate] = useState(() => getTodayLocalYmd());
+  const [manualCallTime, setManualCallTime] = useState(() => getCurrentLocalHm());
+  const [manualDurationMins, setManualDurationMins] = useState('0');
   const [openedAtIso, setOpenedAtIso] = useState(() => new Date().toISOString());
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible) {
       setOpenedAtIso(new Date().toISOString());
+      setManualCallDate(getTodayLocalYmd());
+      setManualCallTime(getCurrentLocalHm());
+      setManualDurationMins('0');
       setSubmitError(null);
     }
-  }, [visible, trackingMeta?.callRequestId, customer.id]);
+  }, [visible, trackingMeta?.callRequestId, customer.id, mode]);
 
   const effectiveTracking: CallTrackingMetadata = useMemo(() => {
+    if (isManualLog) {
+      let endedIso = openedAtIso;
+      try {
+        if (manualCallDate.trim()) {
+          endedIso = parseFollowUpDateTime(manualCallDate.trim(), manualCallTime.trim() || '12:00');
+        }
+      } catch {
+        endedIso = openedAtIso;
+      }
+      const mins = Math.max(0, Number(manualDurationMins) || 0);
+      const secs = Math.round(mins * 60);
+      const endedMs = new Date(endedIso).getTime();
+      const initiatedIso = secs > 0 ? new Date(endedMs - secs * 1000).toISOString() : endedIso;
+      return {
+        callRequestId: null,
+        initiatedAt: initiatedIso,
+        connectedAt: secs > 0 ? initiatedIso : null,
+        endedAt: endedIso,
+        connectedDurationSeconds: secs,
+        totalDurationSeconds: secs,
+        trackingSource: 'desktop_fallback',
+      };
+    }
+
     const connectedDurationSeconds =
       typeof trackingMeta?.connectedDurationSeconds === 'number'
         ? trackingMeta.connectedDurationSeconds
@@ -336,7 +379,15 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
       totalDurationSeconds,
       trackingSource,
     };
-  }, [trackingMeta, durationSeconds, openedAtIso]);
+  }, [
+    isManualLog,
+    manualCallDate,
+    manualCallTime,
+    manualDurationMins,
+    trackingMeta,
+    durationSeconds,
+    openedAtIso,
+  ]);
 
   const isCallBackLaterSelected = selectedDispositions.includes('Call Back Later');
 
@@ -560,18 +611,29 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
             gap: 6,
           }}
         >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <PhoneCall size={20} color="#0d9488" />
-            <Text style={{ fontSize: 18, fontWeight: '800', color: '#f8fafc' }}>
-              Log Call Disposition
-            </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <PhoneCall size={20} color="#0d9488" />
+              <Text style={{ fontSize: 18, fontWeight: '800', color: '#f8fafc' }}>
+                {isManualLog ? 'Update Call Log' : 'Log Call Disposition'}
+              </Text>
+            </View>
+            {isManualLog && onCancel && (
+              <Pressable
+                onPress={onCancel}
+                style={{ padding: 6, borderRadius: 6, backgroundColor: '#1e293b' }}
+                accessibilityLabel="Close Update Call Log"
+              >
+                <X size={16} color="#94a3b8" />
+              </Pressable>
+            )}
           </View>
           <Text style={{ fontSize: 13, color: '#94a3b8' }}>
             {customer.name} · {customer.contact_no || customer.primary_phone}
           </Text>
           <View
             style={{
-              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              backgroundColor: isManualLog ? 'rgba(56, 189, 248, 0.12)' : 'rgba(239, 68, 68, 0.1)',
               borderRadius: 6,
               paddingHorizontal: 10,
               paddingVertical: 5,
@@ -581,15 +643,17 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               marginTop: 4,
             }}
           >
-            <AlertCircle size={12} color="#f87171" />
-            <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
-              Mandatory — select one or more call outcomes before continuing
+            <AlertCircle size={12} color={isManualLog ? '#38bdf8' : '#f87171'} />
+            <Text style={{ fontSize: 12, color: isManualLog ? '#7dd3fc' : '#f87171', fontWeight: '600', flex: 1 }}>
+              {isManualLog
+                ? 'Forgot to log after calling? Enter call time, select outcome(s) & save to call history'
+                : 'Mandatory — select one or more call outcomes before continuing'}
             </Text>
           </View>
         </View>
 
         <ScrollView ref={scrollViewRef} contentContainerStyle={{ padding: 18, gap: 18 }}>
-          {/* B. Automatic Call Details (Read-only, never editable) */}
+          {/* B. Call Details (Editable when Manual Log, strictly Auto-Captured Post-Call) */}
           <View
             style={{
               backgroundColor: '#111c2e',
@@ -604,44 +668,96 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Clock size={14} color="#38bdf8" />
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase' }}>
-                  Automatic Call Tracking
+                  {isManualLog ? 'Call Details (Retroactive Entry)' : 'Automatic Call Tracking'}
                 </Text>
               </View>
-              <Text style={{ fontSize: 11, color: '#2dd4bf', fontWeight: '600' }}>Auto-Captured</Text>
+              <Text style={{ fontSize: 11, color: '#2dd4bf', fontWeight: '600' }}>
+                {isManualLog ? 'Manual Log' : 'Auto-Captured'}
+              </Text>
             </View>
 
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-              <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
-                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Date</Text>
-                <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
-                  {formatLocalDate(callTimestampRef)}
-                </Text>
-              </View>
-              <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
-                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Time</Text>
-                <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
-                  {formatLocalTime(callTimestampRef)}
-                </Text>
-              </View>
-              <View style={{ flex: 1, minWidth: 130, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
-                <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Connected Duration</Text>
-                <Text style={{ fontSize: 13, color: '#10b981', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
-                  {formatDurationClock(effectiveTracking.connectedDurationSeconds)}
-                </Text>
-              </View>
-              {typeof effectiveTracking.totalDurationSeconds === 'number' && (
-                <View style={{ flex: 1, minWidth: 120, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
-                  <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Total Session</Text>
-                  <Text style={{ fontSize: 13, color: '#94a3b8', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
-                    {formatDurationClock(effectiveTracking.totalDurationSeconds)}
-                  </Text>
+            {isManualLog ? (
+              <View style={{ flexDirection: isDesktopLayout ? 'row' : 'column', gap: 10 }}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Date</Text>
+                  <DatePickerField
+                    compact
+                    value={manualCallDate}
+                    maxDate={getTodayLocalYmd()}
+                    onChange={setManualCallDate}
+                    placeholder="Select Call Date"
+                    accessibilityLabel="Call Date"
+                  />
                 </View>
-              )}
-            </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Time</Text>
+                  <TimePickerField
+                    compact
+                    showFuturePresets={false}
+                    value={manualCallTime}
+                    onChange={setManualCallTime}
+                    placeholder="Select Call Time"
+                    accessibilityLabel="Call Time"
+                  />
+                </View>
+                <View style={{ flex: 0.8, gap: 4 }}>
+                  <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Duration (mins)</Text>
+                  <TextInput
+                    value={manualDurationMins}
+                    onChangeText={(v) => setManualDurationMins(v.replace(/[^0-9.]/g, ''))}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    placeholderTextColor="#475569"
+                    style={{
+                      backgroundColor: '#090d16',
+                      color: '#f8fafc',
+                      borderWidth: 1,
+                      borderColor: '#334155',
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      minHeight: 38,
+                      fontSize: 13,
+                    }}
+                  />
+                </View>
+              </View>
+            ) : (
+              <>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                  <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                    <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Date</Text>
+                    <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
+                      {formatLocalDate(callTimestampRef)}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 115, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                    <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Call Time</Text>
+                    <Text style={{ fontSize: 13, color: '#f8fafc', fontWeight: '700', marginTop: 2 }}>
+                      {formatLocalTime(callTimestampRef)}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 130, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                    <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Connected Duration</Text>
+                    <Text style={{ fontSize: 13, color: '#10b981', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
+                      {formatDurationClock(effectiveTracking.connectedDurationSeconds)}
+                    </Text>
+                  </View>
+                  {typeof effectiveTracking.totalDurationSeconds === 'number' && (
+                    <View style={{ flex: 1, minWidth: 120, backgroundColor: '#090d16', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#1e293b' }}>
+                      <Text style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase' }}>Total Session</Text>
+                      <Text style={{ fontSize: 13, color: '#94a3b8', fontWeight: '700', fontFamily: 'monospace', marginTop: 2 }}>
+                        {formatDurationClock(effectiveTracking.totalDurationSeconds)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
 
-            <Text style={{ fontSize: 11, color: '#94a3b8', lineHeight: 15 }}>
-              Source: {getTrackingSourceLabel(effectiveTracking.trackingSource)}
-            </Text>
+                <Text style={{ fontSize: 11, color: '#94a3b8', lineHeight: 15 }}>
+                  Source: {getTrackingSourceLabel(effectiveTracking.trackingSource)}
+                </Text>
+              </>
+            )}
           </View>
 
           {/* C. Multiple Disposition Selection */}
@@ -769,95 +885,54 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
               </View>
 
               <View style={{ flexDirection: isDesktopLayout ? 'row' : 'column', gap: 12 }}>
-                {/* Callback Date */}
+                {/* Callback Date (Calendar Modal on Mobile & Desktop) */}
                 <View style={{ flex: 1, gap: 6 }}>
                   <Text style={{ fontSize: 13, fontWeight: '600', color: '#e2e8f0' }}>
                     Callback Date <Text style={{ color: '#f87171' }}>*</Text>
                   </Text>
-                  {Platform.OS === 'web' ? (
-                    React.createElement('input', {
-                      type: 'date',
-                      required: true,
-                      min: getTodayLocalYmd(),
-                      value: callbackDate,
-                      'aria-label': 'Callback Date',
-                      onChange: (e: any) => {
-                        setSubmitError(null);
-                        setCallbackDate(String(e?.target?.value ?? ''));
-                      },
-                      style: {
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        backgroundColor: '#1e293b',
-                        color: '#f8fafc',
-                        border: `1px solid ${callbackValidation.dateError ? '#ef4444' : '#334155'}`,
-                        borderRadius: 8,
-                        padding: '10px 12px',
-                        fontSize: 14,
-                        fontFamily: 'inherit',
-                        colorScheme: 'dark',
-                        outline: 'none',
-                      },
-                    })
-                  ) : (
-                    <Input
-                      placeholder="DD/MM/YYYY"
-                      value={callbackDate}
-                      onChangeText={(v) => {
-                        setSubmitError(null);
-                        setCallbackDate(v);
-                      }}
-                      error={callbackValidation.dateError || undefined}
-                    />
-                  )}
-                  {Platform.OS === 'web' && callbackValidation.dateError && (
+                  <DatePickerField
+                    value={callbackDate}
+                    minDate={getTodayLocalYmd()}
+                    hasError={Boolean(callbackValidation.dateError)}
+                    placeholder="Tap to choose date from calendar"
+                    accessibilityLabel="Callback Date"
+                    onChange={(ymd) => {
+                      setSubmitError(null);
+                      setCallbackDate(ymd);
+                    }}
+                  />
+                  {callbackValidation.dateError && (
                     <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
                       {callbackValidation.dateError}
                     </Text>
                   )}
                 </View>
 
-                {/* Callback Time */}
+                {/* Callback Time (Visual Time Picker on Mobile & Desktop) */}
                 <View style={{ flex: 1, gap: 6 }}>
                   <Text style={{ fontSize: 13, fontWeight: '600', color: '#e2e8f0' }}>
                     Callback Time <Text style={{ color: '#f87171' }}>*</Text>
                   </Text>
-                  {Platform.OS === 'web' ? (
-                    React.createElement('input', {
-                      type: 'time',
-                      required: true,
-                      value: callbackTime,
-                      'aria-label': 'Callback Time',
-                      onChange: (e: any) => {
-                        setSubmitError(null);
-                        setCallbackTime(String(e?.target?.value ?? ''));
-                      },
-                      style: {
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        backgroundColor: '#1e293b',
-                        color: '#f8fafc',
-                        border: `1px solid ${callbackValidation.timeError ? '#ef4444' : '#334155'}`,
-                        borderRadius: 8,
-                        padding: '10px 12px',
-                        fontSize: 14,
-                        fontFamily: 'inherit',
-                        colorScheme: 'dark',
-                        outline: 'none',
-                      },
-                    })
-                  ) : (
-                    <Input
-                      placeholder="05:00 PM"
-                      value={callbackTime}
-                      onChangeText={(v) => {
-                        setSubmitError(null);
-                        setCallbackTime(v);
-                      }}
-                      error={callbackValidation.timeError || undefined}
-                    />
-                  )}
-                  {Platform.OS === 'web' && callbackValidation.timeError && (
+                  <TimePickerField
+                    value={callbackTime}
+                    hasError={Boolean(callbackValidation.timeError)}
+                    showFuturePresets={true}
+                    placeholder="Tap to choose time"
+                    accessibilityLabel="Callback Time"
+                    onChange={(hm) => {
+                      setSubmitError(null);
+                      if (!callbackDate) {
+                        setCallbackDate(getTodayLocalYmd());
+                      }
+                      setCallbackTime(hm);
+                    }}
+                    onQuickPreset={(ymd, hm) => {
+                      setSubmitError(null);
+                      setCallbackDate(ymd);
+                      setCallbackTime(hm);
+                    }}
+                  />
+                  {callbackValidation.timeError && (
                     <Text style={{ fontSize: 12, color: '#f87171', fontWeight: '600' }}>
                       {callbackValidation.timeError}
                     </Text>
