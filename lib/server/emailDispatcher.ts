@@ -421,12 +421,25 @@ async function verifySupabaseUserJwt(supabaseUrl: string, serviceKey: string, jw
   }
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-webhook-secret',
+};
+
+function jsonCors(body: any, status = 200): Response {
+  return Response.json(body, { status, headers: CORS_HEADERS });
+}
+
 export async function handleCallbackReminderRequest(
   req: Request,
   options: { allowScheduledInvocation?: boolean } = {}
 ): Promise<Response> {
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
   if (req.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405 });
+    return jsonCors({ error: 'Method not allowed' }, 405);
   }
 
   let body: any = null;
@@ -454,13 +467,13 @@ export async function handleCallbackReminderRequest(
           ? await verifySupabaseUserJwt(supabaseUrl, serviceKey, bearerToken)
           : null;
       if (!verifiedUid) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
+        return jsonCors({ error: 'Unauthorized' }, 401);
       }
     }
   }
 
   if (!supabaseUrl || !serviceKey) {
-    return Response.json({ ok: false, error: 'Missing Supabase server configuration' }, { status: 500 });
+    return jsonCors({ ok: false, error: 'Missing Supabase server configuration' }, 500);
   }
 
   const targetEventId = typeof body?.eventId === 'string' && body.eventId.trim() ? body.eventId.trim() : null;
@@ -482,21 +495,21 @@ export async function handleCallbackReminderRequest(
       body: JSON.stringify({ p_limit: 10 }),
     });
     if (!remClaimRes.ok) {
-      return Response.json(
+      return jsonCors(
         { ok: false, error: remClaimRes.data?.message || 'Failed to claim due reminders' },
-        { status: 500 }
+        500
       );
     }
     dueRows = Array.isArray(remClaimRes.data) ? remClaimRes.data : [];
   } else {
-    return Response.json(
+    return jsonCors(
       { ok: false, error: eventClaimRes.data?.message || 'Failed to claim due email events' },
-      { status: 500 }
+      500
     );
   }
 
   if (dueRows.length === 0) {
-    return Response.json({ ok: true, processed: 0, sent: 0 });
+    return jsonCors({ ok: true, processed: 0, sent: 0 });
   }
 
   const smtpAppPassword = (getEnv('GMAIL_APP_PASSWORD') || getEnv('SMTP_PASS')).replace(/\s+/g, '');
@@ -524,6 +537,28 @@ export async function handleCallbackReminderRequest(
         : 'callback_reminder';
     const payload = (!isLegacy && row.payload && typeof row.payload === 'object' ? row.payload : {}) as Record<string, any>;
     const reminderId: string | null = isLegacy ? row.id : row.reminder_id || null;
+
+    // When a callback is scheduled (Call Back Later), suppress the immediate call_summary
+    // email so that only the callback_reminder fires 10 minutes before callback_at.
+    const isCallbackCallSummary =
+      eventType === 'call_summary' &&
+      Boolean(
+        reminderId ||
+          payload.callback_at ||
+          (Array.isArray(payload.dispositions) && payload.dispositions.includes('Call Back Later'))
+      );
+
+    if (isCallbackCallSummary && !isLegacy) {
+      await sbFetch(supabaseUrl, serviceKey, `email_events?id=eq.${encodeURIComponent(row.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: 'cancelled',
+          last_error: null,
+        }),
+      });
+      results.push({ id: row.id, eventType, status: 'cancelled' });
+      continue;
+    }
 
     let customerName = payload.customer_name || 'Customer';
     let phoneNumber = payload.phone_number || '';
@@ -659,7 +694,7 @@ export async function handleCallbackReminderRequest(
     }
   }
 
-  return Response.json({
+  return jsonCors({
     ok: true,
     mode,
     processed: dueRows.length,

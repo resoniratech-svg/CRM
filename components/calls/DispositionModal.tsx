@@ -389,8 +389,14 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
       const accessToken = sessionData?.session?.access_token;
       if (!accessToken) return;
 
-      const baseUrl =
-        typeof window !== 'undefined' && window.location?.origin
+      const isLocalDevHost =
+        typeof window !== 'undefined' &&
+        (window.location?.hostname === 'localhost' || window.location?.hostname === '127.0.0.1');
+      const baseUrl = isLocalDevHost
+        ? process.env.EXPO_PUBLIC_LOCAL_EMAIL_URL ||
+          process.env.EXPO_PUBLIC_SITE_URL ||
+          'http://localhost:8889'
+        : typeof window !== 'undefined' && window.location?.origin
           ? window.location.origin
           : process.env.EXPO_PUBLIC_SITE_URL || 'https://crm-9t61.netlify.app';
 
@@ -467,7 +473,7 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
         throw new Error(rpcError.message || 'Failed to save call disposition transaction.');
       }
 
-      if (rpcData?.summary_email_event_id) {
+      if (rpcData?.summary_email_event_id && !isCallBackLaterSelected) {
         await triggerImmediateSummaryEmail(rpcData.summary_email_event_id);
       }
 
@@ -905,14 +911,15 @@ export const DispositionModal: React.FC<DispositionModalProps> = ({
                 Automatic Email Notifications
               </Text>
             </View>
-            <Text style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 16 }}>
-              • Call Summary Email will be sent on save from resoniratech@gmail.com to tulasitakur05@gmail.com (CC: resoniratech@gmail.com).
-            </Text>
-            {isCallBackLaterSelected && (
+            {isCallBackLaterSelected ? (
               <Text style={{ fontSize: 11, color: '#fbbf24', lineHeight: 16 }}>
                 {reminderPreview
-                  ? `• URGENT Callback Reminder Email scheduled for ${reminderPreview.reminderLocal} (10 min before ${reminderPreview.callbackLocal}).`
-                  : '• URGENT Callback Reminder Email will be scheduled automatically for 10 minutes before your entered Callback Time.'}
+                  ? `• Callback Reminder Email will be sent automatically at ${reminderPreview.reminderLocal} (10 min before ${reminderPreview.callbackLocal}) from resoniratech@gmail.com to tulasitakur05@gmail.com (CC: resoniratech@gmail.com). No immediate email will be sent on save.`
+                  : '• Callback Reminder Email will be sent automatically 10 minutes before your scheduled Callback Time from resoniratech@gmail.com to tulasitakur05@gmail.com (CC: resoniratech@gmail.com). No immediate email will be sent on save.'}
+              </Text>
+            ) : (
+              <Text style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 16 }}>
+                • Call Summary Email will be sent on save from resoniratech@gmail.com to tulasitakur05@gmail.com (CC: resoniratech@gmail.com).
               </Text>
             )}
           </View>
