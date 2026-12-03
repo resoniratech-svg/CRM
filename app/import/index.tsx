@@ -58,6 +58,7 @@ export default function ImportScreen() {
 
   // Mapping state: rawHeader -> targetKey
   const [columnMapping, setColumnMapping] = useState<Record<string, TargetColumnKey | null>>({});
+  const [editingHeaderNative, setEditingHeaderNative] = useState<string | null>(null);
 
   // Validation results
   const [validationData, setValidationData] = useState<{
@@ -421,7 +422,55 @@ export default function ImportScreen() {
                       ))}
                     </select>
                   ) : (
-                    <Text style={{ color: '#f8fafc' }}>{currentTarget || 'Ignored'}</Text>
+                    <View style={{ gap: 6, alignItems: 'flex-end' }}>
+                      <Pressable
+                        onPress={() =>
+                          setEditingHeaderNative(editingHeaderNative === rawHeader ? null : rawHeader)
+                        }
+                        style={{
+                          paddingVertical: 6,
+                          paddingHorizontal: 10,
+                          borderRadius: 6,
+                          backgroundColor: '#1e293b',
+                          borderWidth: 1,
+                          borderColor: currentTarget ? '#0d9488' : '#334155',
+                        }}
+                      >
+                        <Text style={{ color: '#f8fafc', fontSize: 12, fontWeight: '600' }}>
+                          {TARGET_COLUMNS.find((c) => c.key === currentTarget)?.label || 'Ignore Column'}
+                        </Text>
+                      </Pressable>
+                      {editingHeaderNative === rawHeader && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' }}>
+                          <Pressable
+                            onPress={() => {
+                              setColumnMapping((prev) => ({ ...prev, [rawHeader]: null }));
+                              setEditingHeaderNative(null);
+                            }}
+                            style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 4, backgroundColor: '#1e293b' }}
+                          >
+                            <Text style={{ fontSize: 11, color: '#94a3b8' }}>Ignore</Text>
+                          </Pressable>
+                          {TARGET_COLUMNS.map((col) => (
+                            <Pressable
+                              key={col.key}
+                              onPress={() => {
+                                setColumnMapping((prev) => ({ ...prev, [rawHeader]: col.key }));
+                                setEditingHeaderNative(null);
+                              }}
+                              style={{
+                                paddingVertical: 4,
+                                paddingHorizontal: 8,
+                                borderRadius: 4,
+                                backgroundColor: currentTarget === col.key ? '#0d9488' : '#1e293b',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, color: '#f8fafc' }}>{col.label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+                    </View>
                   )}
                 </View>
               );

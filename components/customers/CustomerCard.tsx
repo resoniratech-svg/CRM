@@ -12,6 +12,7 @@ import { Badge, getStatusBadgeVariant } from '@/components/ui/Badge';
 interface CustomerCardProps {
   customer: Customer;
   dispositions?: CallDisposition[];
+  isCalled?: boolean;
   onPress: () => void;
   selected?: boolean;
 }
@@ -25,7 +26,7 @@ function timeAgo(dateStr: string) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, dispositions = [], onPress, selected }) => {
+export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, dispositions = [], isCalled, onPress, selected }) => {
   return (
     <Pressable
       onPress={onPress}
@@ -45,7 +46,14 @@ export const CustomerCard: React.FC<CustomerCardProps> = ({ customer, dispositio
         <Text style={{ fontSize: 15, fontWeight: '700', color: '#f8fafc', flex: 1, marginRight: 8 }} numberOfLines={1}>
           {customer.name}
         </Text>
-        <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
+        <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {typeof isCalled === 'boolean' && (
+            <Badge
+              label={isCalled ? 'Called' : 'Not Called'}
+              variant={isCalled ? 'success' : 'warning'}
+              size="sm"
+            />
+          )}
           {(customer.lead || customer.lead_temperature) ? (
             <Badge
               label={customer.lead || customer.lead_temperature!}

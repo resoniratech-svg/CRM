@@ -56,6 +56,8 @@ export default function IndexPage() {
   const [customerStatusFilter, setCustomerStatusFilter] = useState<CustomerStatus | ''>('');
   const [customerDispositionFilter, setCustomerDispositionFilter] = useState<CallDisposition | ''>('');
   const [customerCallStatusFilter, setCustomerCallStatusFilter] = useState<CallStatusFilter>('');
+  const [selectedFollowUpCustomerId, setSelectedFollowUpCustomerId] = useState<string | null>(null);
+  const [manualLogCustomer, setManualLogCustomer] = useState<Customer | null>(null);
   const [newCustomerModal, setNewCustomerModal] = useState(false);
   const [importModal, setImportModal] = useState(false);
 
@@ -245,7 +247,7 @@ export default function IndexPage() {
             initialStatusFilter={customerStatusFilter}
             initialDispositionFilter={customerDispositionFilter}
             initialCallStatusFilter={customerCallStatusFilter}
-            initialCustomerId={params.customerId || null}
+            initialCustomerId={params.customerId || selectedFollowUpCustomerId || null}
             onCallRequest={handleCallRequest}
           />
         );
@@ -254,7 +256,11 @@ export default function IndexPage() {
         return (
           <FollowUpsScreen
             onCallRequest={handleCallRequest}
-            onSelectCustomer={() => setActiveTab('customers')}
+            onManualCallLog={(c) => setManualLogCustomer(c)}
+            onSelectCustomer={(c) => {
+              setSelectedFollowUpCustomerId(c.id);
+              setActiveTab('customers');
+            }}
           />
         );
 
@@ -370,6 +376,18 @@ export default function IndexPage() {
             setCallingCustomer(null);
             setActiveCallRequestId(null);
           }}
+        />
+      )}
+
+      {/* ── Retroactive Update Call Log Modal (Follow-ups) ── */}
+      {manualLogCustomer && profile && (
+        <DispositionModal
+          visible={Boolean(manualLogCustomer)}
+          customer={manualLogCustomer}
+          agentId={profile.id}
+          mode="manual_log"
+          onCancel={() => setManualLogCustomer(null)}
+          onComplete={() => setManualLogCustomer(null)}
         />
       )}
 

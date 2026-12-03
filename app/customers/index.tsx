@@ -807,6 +807,7 @@ export default function CustomersScreen({
             <CustomerCard
               customer={item}
               dispositions={dispositionsByCustomer.get(item.id) || []}
+              isCalled={calledCustomerIds.has(item.id)}
               selected={selectedCustomer?.id === item.id}
               onPress={() => handleSelectCustomer(item)}
             />

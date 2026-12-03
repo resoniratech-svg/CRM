@@ -395,7 +395,7 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
         </View>
 
         {/* Mobile Quick Actions + Dialer Status Pill */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
           {onOpenImport && (
             <Pressable
               onPress={onOpenImport}
@@ -412,8 +412,25 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
               }}
               accessibilityLabel="Import Excel"
             >
-              <FileSpreadsheet size={14} color="#2dd4bf" />
+              <FileSpreadsheet size={13} color="#2dd4bf" />
               <Text style={{ fontSize: 11, fontWeight: '700', color: '#2dd4bf' }}>Import</Text>
+            </Pressable>
+          )}
+          {onOpenNewCustomer && (
+            <Pressable
+              onPress={onOpenNewCustomer}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: '#0d9488',
+                paddingVertical: 5,
+                paddingHorizontal: 8,
+                borderRadius: 8,
+              }}
+              accessibilityLabel="New Customer"
+            >
+              <Plus size={14} color="#ffffff" />
             </Pressable>
           )}
           <Pressable
@@ -421,10 +438,10 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 6,
+              gap: 5,
               backgroundColor: '#1e293b',
               paddingVertical: 5,
-              paddingHorizontal: 10,
+              paddingHorizontal: 8,
               borderRadius: 999,
               borderWidth: 1,
               borderColor: '#334155',
@@ -441,12 +458,12 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
             />
             <Text
               style={{
-                fontSize: 11,
-                fontWeight: '600',
+                fontSize: 10,
+                fontWeight: '700',
                 color: isDialerOnline ? '#34d399' : hasActiveDialer ? '#f87171' : '#fbbf24',
               }}
             >
-              {isDialerOnline ? 'Phone Online' : hasActiveDialer ? 'Phone Offline' : 'Pair Phone'}
+              {isDialerOnline ? 'Online' : hasActiveDialer ? 'Offline' : 'Pair'}
             </Text>
           </Pressable>
         </View>
@@ -455,7 +472,7 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
       {/* Main Content Area */}
       <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tab Bar (all 6 CRM modules matching Desktop Sidebar) */}
       <View
         style={{
           minHeight: 56 + bottomInset,
@@ -467,14 +484,16 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
           justifyContent: 'space-around',
           paddingTop: 6,
           paddingBottom: bottomInset,
-          paddingHorizontal: 4,
+          paddingHorizontal: 2,
         }}
       >
         {[
           { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-          { id: 'customers', label: 'Customers', icon: Users },
-          { id: 'follow-ups', label: 'Follow-ups', icon: CalendarClock },
+          { id: 'customers', label: 'Leads', icon: Users },
+          { id: 'follow-ups', label: 'Follow', icon: CalendarClock },
+          { id: 'plans', label: 'Plans', icon: Sparkles },
           { id: 'dialer', label: 'Dialer', icon: Smartphone },
+          { id: 'settings', label: 'Settings', icon: Settings },
         ].map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
@@ -486,16 +505,16 @@ export const ResponsiveShell: React.FC<ResponsiveShellProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 flex: 1,
-                paddingVertical: 6,
+                paddingVertical: 5,
               }}
             >
-              <Icon size={20} color={isActive ? '#2dd4bf' : '#64748b'} />
+              <Icon size={18} color={isActive ? '#2dd4bf' : '#64748b'} />
               <Text
                 style={{
-                  fontSize: 11,
+                  fontSize: 10,
                   fontWeight: isActive ? '700' : '500',
                   color: isActive ? '#2dd4bf' : '#64748b',
-                  marginTop: 3,
+                  marginTop: 2,
                 }}
                 numberOfLines={1}
               >

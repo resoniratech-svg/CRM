@@ -4,8 +4,8 @@
 // ==============================================================================
 
 import React, { useState, useMemo } from 'react';
-import { View, Text, ScrollView, Pressable } from 'react-native';
-import { CalendarClock, CheckCircle2, Clock, User, Mail } from 'lucide-react-native';
+import { View, Text, ScrollView, Pressable, useWindowDimensions } from 'react-native';
+import { CalendarClock, CheckCircle2, Clock, User, Mail, ClipboardCheck } from 'lucide-react-native';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useCustomers, isFollowUpCustomer } from '@/features/customers/useCustomers';
@@ -16,12 +16,13 @@ import { Customer, CallbackReminder, CallbackEmailLog, CallbackEmailStatus } fro
 import { Card } from '@/components/ui/Card';
 import { Badge, BadgeVariant, getStatusBadgeVariant } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { Input } from '@/components/ui/Input';
+import { DatePickerField, TimePickerField } from '@/components/ui/DateTimePickerFields';
 import { useToast } from '@/components/ui/Toast';
 import { parseCallbackDateTime } from '@/components/calls/DispositionModal';
 
 interface Props {
   onCallRequest?: (customer: Customer) => void;
+  onManualCallLog?: (customer: Customer) => void;
   onSelectCustomer?: (customer: Customer) => void;
 }
 
@@ -59,7 +60,9 @@ function getEmailStatusBadge(status?: CallbackEmailStatus | 'skipped'): { label:
   }
 }
 
-export default function FollowUpsScreen({ onCallRequest, onSelectCustomer }: Props) {
+export default function FollowUpsScreen({ onCallRequest, onManualCallLog, onSelectCustomer }: Props) {
+  const { width } = useWindowDimensions();
+  const isCompact = width < 640;
   const { profile, isAdmin } = useAuth();
   const { showToast } = useToast();
   const qc = useQueryClient();
@@ -300,8 +303,8 @@ export default function FollowUpsScreen({ onCallRequest, onSelectCustomer }: Pro
                   borderColor: isUrgent ? 'rgba(245, 158, 11, 0.4)' : '#334155',
                 }}
               >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <View style={{ gap: 4, flex: 1, marginRight: 12 }}>
+                <View style={{ flexDirection: isCompact ? 'column' : 'row', justifyContent: 'space-between', alignItems: isCompact ? 'stretch' : 'flex-start', gap: 10 }}>
+                  <View style={{ gap: 4, flex: isCompact ? undefined : 1, marginRight: isCompact ? 0 : 12 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <Pressable onPress={() => onSelectCustomer?.(customer)}>
                         <Text style={{ fontSize: 16, fontWeight: '700', color: '#f8fafc' }}>
@@ -337,13 +340,24 @@ export default function FollowUpsScreen({ onCallRequest, onSelectCustomer }: Pro
                     )}
                   </View>
 
-                  {/* One-click Call button */}
-                  <Button
-                    title={dialerOnline ? '📞 Call Now' : '⚠️ Call (Offline)'}
-                    onPress={() => onCallRequest?.(customer)}
-                    variant={dialerOnline ? 'success' : 'secondary'}
-                    size="sm"
-                  />
+                  {/* One-click Call + Update Call Log buttons */}
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {onManualCallLog && (
+                      <Button
+                        title="Update Call Log"
+                        onPress={() => onManualCallLog(customer)}
+                        variant="outline"
+                        size="sm"
+                        icon={<ClipboardCheck size={13} color="#38bdf8" />}
+                      />
+                    )}
+                    <Button
+                      title={dialerOnline ? '📞 Call Now' : '⚠️ Call (Offline)'}
+                      onPress={() => onCallRequest?.(customer)}
+                      variant={dialerOnline ? 'success' : 'secondary'}
+                      size="sm"
+                    />
+                  </View>
                 </View>
 
                 {/* Callback & Automatic Email Reminder Metadata */}
@@ -423,21 +437,39 @@ export default function FollowUpsScreen({ onCallRequest, onSelectCustomer }: Pro
                         </View>
                         {rescheduleId === reminder.id && (
                           <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#1e293b' }}>
-                            <View style={{ flexDirection: 'row', gap: 8 }}>
-                              <Input
-                                label="New Callback Date"
-                                placeholder="DD/MM/YYYY"
-                                value={rescheduleDate}
-                                onChangeText={setRescheduleDate}
-                                containerStyle={{ flex: 1 }}
-                              />
-                              <Input
-                                label="New Callback Time"
-                                placeholder="05:00 PM"
-                                value={rescheduleTime}
-                                onChangeText={setRescheduleTime}
-                                containerStyle={{ flex: 1 }}
-                              />
+                            <View style={{ flexDirection: isCompact ? 'column' : 'row', gap: 8 }}>
+                              <View style={{ flex: 1, gap: 4 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '600', color: '#94a3b8' }}>New Callback Date</Text>
+                                <DatePickerField
+                                  compact
+                                  value={rescheduleDate}
+                                  minDate={new Date().toISOString().slice(0, 10)}
+                                  onChange={setRescheduleDate}
+                                  placeholder="Pick date from calendar"
+                                />
+                              </View>
+                              <View style={{ flex: 1, gap: 4 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '600', color: '#94a3b8' }}>New Callback Time</Text>
+                                <TimePickerField
+                                  compact
+                                  showFuturePresets
+                                  value={rescheduleTime}
+                                  onChange={(hm) => {
+                                    if (!rescheduleDate) {
+                                      const now = new Date();
+                                      setRescheduleDate(
+                                        `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+                                      );
+                                    }
+                                    setRescheduleTime(hm);
+                                  }}
+                                  onQuickPreset={(ymd, hm) => {
+                                    setRescheduleDate(ymd);
+                                    setRescheduleTime(hm);
+                                  }}
+                                  placeholder="Pick time"
+                                />
+                              </View>
                             </View>
                             <Button
                               title="Save Rescheduled Callback"

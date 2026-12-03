@@ -104,10 +104,17 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
   return (
     <View style={{ flex: 1, backgroundColor: '#0f172a' }}>
       {/* Customer Header */}
-      <View style={{ padding: 20, borderBottomWidth: 1, borderBottomColor: '#1e293b', gap: 12 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <View style={{ flex: 1, marginRight: 12 }}>
-            <Text style={{ fontSize: 20, fontWeight: '800', color: '#f8fafc' }} numberOfLines={1}>
+      <View style={{ padding: isDesktop ? 20 : 16, borderBottomWidth: 1, borderBottomColor: '#1e293b', gap: 12 }}>
+        <View
+          style={{
+            flexDirection: isDesktop ? 'row' : 'column',
+            justifyContent: 'space-between',
+            alignItems: isDesktop ? 'flex-start' : 'stretch',
+            gap: 12,
+          }}
+        >
+          <View style={{ flex: isDesktop ? 1 : undefined, marginRight: isDesktop ? 12 : 0 }}>
+            <Text style={{ fontSize: 20, fontWeight: '800', color: '#f8fafc' }} numberOfLines={2}>
               {customer.name}
             </Text>
             {(customer.type_of_business || customer.business_name) && (
@@ -128,7 +135,15 @@ export const CustomerDetailPanel: React.FC<Props> = ({ customer, onCallRequest, 
               <Badge label={customer.status} variant={getStatusBadgeVariant(customer.status)} />
             </View>
           </View>
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              gap: 8,
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              justifyContent: isDesktop ? 'flex-end' : 'flex-start',
+            }}
+          >
             {onEdit && (
               <Button
                 title="Edit"
